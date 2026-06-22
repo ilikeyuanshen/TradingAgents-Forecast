@@ -74,7 +74,7 @@
     const path = apiPath || apiPathFrom(url);
     const method = String(options.method || "GET").toUpperCase();
 
-    if (method === "POST" && ["/api/analyze", "/api/sector/analyze", "/api/watchlist/analyze"].includes(path)) {
+    if (method === "POST" && ["/api/analyze", "/api/sector/analyze", "/api/etf/analyze", "/api/watchlist/analyze"].includes(path)) {
       return jsonResponse({ error: "静态报告站不能运行分析；请在本地或后台生成报告后重新导出。" }, 403);
     }
 
@@ -123,12 +123,28 @@
       return jsonResponse({ entries: entries.slice(0, limit) });
     }
     if (path === "/api/sector/reports") {
-      return jsonResponse({ reports: data.sectorReports || [] });
+      const type = parsed.searchParams.get("type");
+      let reports = data.sectorReports || [];
+      if (type) reports = reports.filter((report) => report.type === type);
+      return jsonResponse({ reports });
     }
     if (path === "/api/sector/report") {
       const date = parsed.searchParams.get("date") || data.sectorReports?.[0]?.date;
-      const report = date ? data.sectorReportDetails?.[date] : null;
+      const type = parsed.searchParams.get("type") || data.sectorReports?.[0]?.type || "market";
+      const report = date ? data.sectorReportDetails?.[`${type}|${date}`] : null;
       return report ? jsonResponse({ report }) : jsonResponse({ error: "没有找到对应板块报告" }, 404);
+    }
+    if (path === "/api/etf/reports") {
+      const keyword = String(parsed.searchParams.get("keyword") || "");
+      let reports = data.etfReports || [];
+      if (keyword) reports = reports.filter((report) => String(report.keyword || "") === keyword);
+      return jsonResponse({ reports });
+    }
+    if (path === "/api/etf/report") {
+      const keyword = parsed.searchParams.get("keyword") || data.etfReports?.[0]?.keyword || "";
+      const date = parsed.searchParams.get("date") || data.etfReports?.find((report) => report.keyword === keyword)?.date;
+      const report = keyword && date ? data.etfReportDetails?.[`${keyword}|${date}`] : null;
+      return report ? jsonResponse({ report }) : jsonResponse({ error: "没有找到对应 ETF 报告" }, 404);
     }
     if (path === "/api/watchlists") {
       return jsonResponse({ watchlists: readLocalWatchlists(data) });
@@ -159,7 +175,8 @@
   };
 
   window.addEventListener("DOMContentLoaded", () => {
-    for (const selector of ["#sectorRunBtn", "#runBtn", "#watchlistRunBtn"]) {
+    document.body.dataset.staticSite = "true";
+    for (const selector of ["#sectorRunBtn", "#runBtn", "#etfRunBtn", "#watchlistRunBtn"]) {
       const button = document.querySelector(selector);
       if (!button) continue;
       button.disabled = true;

@@ -12,6 +12,7 @@ Usage:
     GOOGLE_API_KEY=... python scripts/smoke_structured_output.py google
     ANTHROPIC_API_KEY=... python scripts/smoke_structured_output.py anthropic
     DEEPSEEK_API_KEY=... python scripts/smoke_structured_output.py deepseek
+    MOONSHOT_API_KEY=... python scripts/smoke_structured_output.py kimi
 
 The script does NOT call propagate(), to keep the surface tight and the
 cost low — it exercises only the three structured-output calls we just
@@ -34,6 +35,7 @@ PROVIDER_DEFAULTS = {
     "google": ("gemini-2.5-flash", None),
     "anthropic": ("claude-sonnet-4-6", None),
     "deepseek": ("deepseek-chat", None),
+    "kimi": ("moonshot-v1-32k", None),
     "qwen": ("qwen-plus", None),
     "glm": ("glm-5", None),
     "xai": ("grok-4", None),
@@ -76,7 +78,9 @@ def _make_trader_state(investment_plan: str):
 def _make_pm_state(investment_plan: str, trader_plan: str):
     return {
         "company_of_interest": "NVDA",
+        "trade_date": "2026-01-15",
         "past_context": "",
+        "past_prediction_context": "",
         "risk_debate_state": {
             "history": "Aggressive: lean in. Conservative: trim. Neutral: balanced sizing.",
             "aggressive_history": "Aggressive: ...",
@@ -92,6 +96,7 @@ def _make_pm_state(investment_plan: str, trader_plan: str):
         "sentiment_report": "Sentiment report.",
         "news_report": "News report.",
         "fundamentals_report": "Fundamentals report.",
+        "reflection_report": "Reflection report.",
         "investment_plan": investment_plan,
         "trader_investment_plan": trader_plan,
     }

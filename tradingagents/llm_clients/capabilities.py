@@ -34,7 +34,7 @@ class ModelCapabilities:
     supports_json_mode: bool
     supports_json_schema: bool
     preferred_structured_method: StructuredMethod
-    # DeepSeek thinking-mode models 400 if reasoning_content from prior
+    # Some thinking-mode models 400 if reasoning_content from prior
     # assistant turns is not echoed back on the next request.
     requires_reasoning_content_roundtrip: bool = False
     # MiniMax M2.x reasoning models need ``reasoning_split=True`` so the
@@ -82,6 +82,14 @@ _MINIMAX_THINKING = ModelCapabilities(
     requires_reasoning_split=True,
 )
 
+_KIMI_THINKING = ModelCapabilities(
+    supports_tool_choice=False,
+    supports_json_mode=True,
+    supports_json_schema=False,
+    preferred_structured_method="function_calling",
+    requires_reasoning_content_roundtrip=True,
+)
+
 _DEFAULT = ModelCapabilities(
     supports_tool_choice=True,
     supports_json_mode=True,
@@ -105,6 +113,10 @@ _BY_ID: dict[str, ModelCapabilities] = {
     "MiniMax-M2.1": _MINIMAX_THINKING,
     "MiniMax-M2.1-highspeed": _MINIMAX_THINKING,
     "MiniMax-M2": _MINIMAX_THINKING,
+    "kimi-k2.7-code": _KIMI_THINKING,
+    "kimi-k2.7-code-highspeed": _KIMI_THINKING,
+    "kimi-k2.6": _KIMI_THINKING,
+    "kimi-k2.5": _KIMI_THINKING,
 }
 
 # Forward-compat patterns. New ``deepseek-v5-*`` / ``deepseek-reasoner-*``
@@ -113,6 +125,7 @@ _BY_PATTERN: list[tuple[re.Pattern[str], ModelCapabilities]] = [
     (re.compile(r"^deepseek-v\d"), _DEEPSEEK_THINKING),
     (re.compile(r"^deepseek-reasoner"), _DEEPSEEK_THINKING),
     (re.compile(r"^MiniMax-M\d"), _MINIMAX_THINKING),
+    (re.compile(r"^kimi-k2\."), _KIMI_THINKING),
 ]
 
 

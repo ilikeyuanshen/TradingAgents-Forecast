@@ -14,9 +14,12 @@ def get_indicators(
 ) -> str:
     """
     Retrieve a single technical indicator for a given ticker symbol.
-    Uses the configured technical_indicators vendor.
+    Uses the configured technical_indicators vendor. AKShare is supported for
+    China A-share symbols such as 000001.SZ, 600519.SS, or bare six-digit
+    symbols; non-A-share symbols can fall back to Yahoo/Alpha Vantage if
+    configured.
     Args:
-        symbol (str): Ticker symbol of the company, e.g. AAPL, TSM
+        symbol (str): Ticker symbol of the company, e.g. AAPL, TSM, 000001.SZ
         indicator (str): A single technical indicator name, e.g. 'rsi', 'macd'. Call this tool once per indicator.
         curr_date (str): The current trading date you are trading on, YYYY-mm-dd
         look_back_days (int): How many days to look back, default is 30

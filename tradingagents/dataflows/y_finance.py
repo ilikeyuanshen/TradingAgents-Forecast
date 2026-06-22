@@ -15,6 +15,26 @@ from .stockstats_utils import (
 from .symbol_utils import NoMarketDataError, normalize_symbol
 
 
+def _historical_snapshot_warning(provider: str, curr_date: str | None) -> str | None:
+    """Return a look-ahead warning when a current snapshot would taint a backtest."""
+    if not curr_date:
+        return None
+    try:
+        analysis_date = datetime.strptime(curr_date, "%Y-%m-%d").date()
+    except ValueError:
+        return None
+    today = datetime.now().date()
+    if analysis_date >= today:
+        return None
+    return (
+        "LOOKAHEAD_BLOCKED: "
+        f"{provider} company overview data is a current snapshot as of {today}, "
+        f"so it was not used for historical analysis date {curr_date}. "
+        "Use date-filtered balance sheet, cash flow, and income statement data "
+        "for point-in-time fundamental analysis."
+    )
+
+
 def get_YFin_data_online(
     symbol: Annotated[str, "ticker symbol of the company"],
     start_date: Annotated[str, "Start date in yyyy-mm-dd format"],
@@ -273,10 +293,13 @@ def get_stockstats_indicator(
 
 def get_fundamentals(
     ticker: Annotated[str, "ticker symbol of the company"],
-    curr_date: Annotated[str, "current date (not used for yfinance)"] = None
+    curr_date: Annotated[str, "current date in YYYY-MM-DD format"] = None
 ):
     """Get company fundamentals overview from yfinance."""
     canonical = normalize_symbol(ticker)
+    if warning := _historical_snapshot_warning("yfinance", curr_date):
+        return warning
+
     try:
         ticker_obj = yf.Ticker(canonical)
         info = yf_retry(lambda: ticker_obj.info)

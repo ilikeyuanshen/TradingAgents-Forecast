@@ -18,6 +18,8 @@ _ENV_OVERRIDES = {
     "TRADINGAGENTS_CHECKPOINT_ENABLED":   "checkpoint_enabled",
     "TRADINGAGENTS_BENCHMARK_TICKER":     "benchmark_ticker",
     "TRADINGAGENTS_TEMPERATURE":          "temperature",
+    "TRADINGAGENTS_REFLECTION_ERROR_THRESHOLD_PCT": "reflection_error_threshold_pct",
+    "TRADINGAGENTS_REFLECTION_PREPROCESS_ENABLED": "reflection_preprocess_enabled",
 }
 
 
@@ -51,10 +53,16 @@ DEFAULT_CONFIG = _apply_env_overrides({
     # the oldest resolved entries are pruned once this limit is exceeded.
     # Pending entries are never pruned. None disables rotation entirely.
     "memory_log_max_entries": None,
+    # Reflection Analyst: a forecast miss above this percentage expands the
+    # prior analyst/debate/risk context for root-cause analysis.
+    "reflection_error_threshold_pct": 0.03,
+    "reflection_context_max_chars": 1200,
+    "reflection_preprocess_enabled": True,
+    "reflection_preprocess_days": 5,
     # LLM settings
-    "llm_provider": "openai",
-    "deep_think_llm": "gpt-5.5",
-    "quick_think_llm": "gpt-5.4-mini",
+    "llm_provider": "kimi",
+    "deep_think_llm": "moonshot-v1-128k",
+    "quick_think_llm": "moonshot-v1-128k",
     # When None, each provider's client falls back to its own default endpoint
     # (api.openai.com for OpenAI, generativelanguage.googleapis.com for Gemini, ...).
     # The CLI overrides this per provider when the user picks one. Keeping a
@@ -102,10 +110,10 @@ DEFAULT_CONFIG = _apply_env_overrides({
     # routed to vendors you didn't choose. For ordered fallback, list several,
     # e.g. "yfinance,alpha_vantage". "default" uses all available vendors.
     "data_vendors": {
-        "core_stock_apis": "yfinance",       # Options: alpha_vantage, yfinance
-        "technical_indicators": "yfinance",  # Options: alpha_vantage, yfinance
-        "fundamental_data": "yfinance",      # Options: alpha_vantage, yfinance
-        "news_data": "yfinance",             # Options: alpha_vantage, yfinance
+        "core_stock_apis": "akshare,yfinance",       # Options: akshare, alpha_vantage, yfinance
+        "technical_indicators": "akshare,yfinance",  # Options: akshare, alpha_vantage, yfinance
+        "fundamental_data": "akshare,yfinance",      # Options: akshare, alpha_vantage, yfinance
+        "news_data": "akshare,yfinance",     # Options: akshare, alpha_vantage, yfinance
         "macro_data": "fred",                # Options: fred (needs FRED_API_KEY)
         "prediction_markets": "polymarket",  # Options: polymarket (keyless)
     },

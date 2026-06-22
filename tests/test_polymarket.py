@@ -12,6 +12,7 @@ import requests
 
 import tradingagents.dataflows.config as config_module
 import tradingagents.default_config as default_config
+from tradingagents.agents.utils import prediction_markets_tools as tools
 from tradingagents.dataflows import interface, polymarket
 from tradingagents.dataflows.config import set_config
 
@@ -47,6 +48,15 @@ _SEARCH = {
 
 @pytest.mark.unit
 class PolymarketFilterTests(unittest.TestCase):
+    def test_historical_date_blocks_live_snapshot(self):
+        with mock.patch.object(polymarket, "_request", return_value=_SEARCH) as req:
+            out = polymarket.get_prediction_markets(
+                "anything", curr_date="2024-05-10", limit=10
+            )
+        self.assertIn("LOOKAHEAD_BLOCKED", out)
+        self.assertIn("historical analysis date 2024-05-10", out)
+        req.assert_not_called()
+
     def test_closed_and_past_markets_are_excluded(self):
         with mock.patch.object(polymarket, "_request", return_value=_SEARCH):
             out = polymarket.get_prediction_markets("anything", limit=10)
@@ -123,6 +133,12 @@ class PolymarketRoutingTests(unittest.TestCase):
         ):
             out = interface.route_to_vendor("get_prediction_markets", "fed", 5)
         self.assertEqual(out, "POLY_OK")
+
+
+@pytest.mark.unit
+def test_tool_requires_curr_date():
+    schema = tools.get_prediction_markets.args_schema.model_json_schema()
+    assert "curr_date" in schema["required"]
 
 
 if __name__ == "__main__":

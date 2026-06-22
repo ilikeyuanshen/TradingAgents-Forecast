@@ -5,8 +5,10 @@ import hashlib
 import json
 import mimetypes
 import re
+import sys
 import threading
 import time
+import traceback
 import uuid
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,18 +17,32 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 import yfinance as yf
 
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
 from tradingagents.agents.utils.memory import TradingMemoryLog
 from tradingagents.dataflows.stockstats_utils import yf_retry
+from tradingagents.dataflows.symbol_utils import normalize_symbol
 from tradingagents.dataflows.utils import safe_ticker_component
 from tradingagents.default_config import DEFAULT_CONFIG
 from tradingagents.graph.trading_graph import TradingAgentsGraph
 from tradingagents.llm_clients import create_llm_client
+from webapp import sector_service
 
 
-ROOT = Path(__file__).resolve().parents[1]
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 JOBS: dict[str, dict] = {}
 JOBS_LOCK = threading.Lock()
+
+
+def _error_payload(exc: Exception) -> dict:
+    return {
+        "status": "error",
+        "message": str(exc),
+        "error_type": type(exc).__name__,
+        "traceback": traceback.format_exc(limit=8),
+    }
 
 SECTOR_ETFS = [
     {"symbol": "XLK", "name": "信息技术", "theme": "软件、硬件、半导体"},
@@ -73,10 +89,27 @@ def _sanitize_config() -> dict:
     return {key: DEFAULT_CONFIG.get(key) for key in keys}
 
 
+def _normalize_user_ticker(value: str, default: str = "") -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        raw = default
+    if not raw:
+        raise ValueError("Ticker 不能为空")
+    canonical = normalize_symbol(raw).strip().upper()
+    try:
+        return safe_ticker_component(canonical)
+    except ValueError as exc:
+        raise ValueError(
+            f"无法识别股票输入：{raw}。请使用证券代码（如 002050.SZ）"
+            "或 AKShare 可识别的股票名称。"
+        ) from exc
+
+
 def _load_memory_entries(ticker: str | None = None, limit: int = 30) -> list[dict]:
     log = TradingMemoryLog(DEFAULT_CONFIG)
     entries = log.load_entries()
     if ticker:
+        ticker = _normalize_user_ticker(ticker)
         entries = [entry for entry in entries if entry.get("ticker") == ticker]
     rows = []
     for entry in reversed(entries[-limit:]):
@@ -110,7 +143,7 @@ def _load_memory_entries(ticker: str | None = None, limit: int = 30) -> list[dic
 
 
 def _state_log_path(ticker: str, date: str) -> Path:
-    safe_ticker = safe_ticker_component(ticker)
+    safe_ticker = _normalize_user_ticker(ticker)
     return (
         Path(DEFAULT_CONFIG["results_dir"]).expanduser()
         / safe_ticker
@@ -185,7 +218,7 @@ def _find_latest_state_path(ticker: str | None = None, date: str | None = None) 
         key=lambda p: p.stat().st_mtime if p.exists() else 0,
         reverse=True,
     )
-    ticker_norm = ticker.upper() if ticker else None
+    ticker_norm = _normalize_user_ticker(ticker).upper() if ticker else None
     for path in paths:
         path_ticker, path_date = _state_path_meta(path)
         if ticker_norm and path_ticker.upper() != safe_ticker_component(ticker_norm).upper():
@@ -202,6 +235,7 @@ def _find_latest_state_path(ticker: str | None = None, date: str | None = None) 
 
 
 def _load_state_from_disk(ticker: str = "", date: str = "") -> tuple[dict, str, str]:
+    ticker = _normalize_user_ticker(ticker) if ticker else ""
     if ticker and date:
         path = _state_log_path(ticker, date)
     else:
@@ -217,8 +251,56 @@ def _load_state_from_disk(ticker: str = "", date: str = "") -> tuple[dict, str, 
     return state, resolved_ticker, resolved_date
 
 
+def _parse_forecast_float(value: str) -> float | None:
+    cleaned = re.sub(r"[^0-9.+-]", "", str(value or "").replace(",", ""))
+    if cleaned in {"", "+", "-", ".", "+.", "-."}:
+        return None
+    try:
+        return float(cleaned)
+    except ValueError:
+        return None
+
+
+def _extract_forecasts_from_markdown(final_decision: str) -> list[dict]:
+    forecasts = []
+    in_table = False
+    for raw_line in str(final_decision or "").splitlines():
+        line = raw_line.strip()
+        if line.lower().startswith("**price forecasts**"):
+            in_table = True
+            continue
+        if not in_table:
+            continue
+        if not line:
+            continue
+        if not line.startswith("|"):
+            if forecasts:
+                break
+            continue
+        cells = [cell.strip() for cell in line.strip("|").split("|")]
+        if len(cells) < 5:
+            continue
+        first = cells[0].lower()
+        separator = first.replace("-", "").replace(":", "").strip()
+        if first == "target date" or not separator:
+            continue
+        forecasts.append(
+            {
+                "target_date": cells[0],
+                "low": _parse_forecast_float(cells[1]),
+                "high": _parse_forecast_float(cells[2]),
+                "confidence": cells[3].lower() or None,
+                "rationale": cells[4],
+            }
+        )
+    return forecasts
+
+
 def _extract_forecasts(final_decision: str) -> list[dict]:
-    return TradingMemoryLog.extract_price_forecasts(final_decision or "")
+    extractor = getattr(TradingMemoryLog, "extract_price_forecasts", None)
+    if callable(extractor):
+        return extractor(final_decision or "")
+    return _extract_forecasts_from_markdown(final_decision)
 
 
 def _normalize_state(state: dict, ticker: str | None = None, date: str | None = None) -> dict:
@@ -294,9 +376,35 @@ def _message_text(response) -> str:
     return json.dumps(content, ensure_ascii=False, default=str)
 
 
-def _invoke_single_agent(prompt: str, kind: str = "quick") -> str:
+def _is_retryable_llm_error(exc: Exception) -> bool:
+    text = str(exc).lower()
+    return any(
+        marker in text
+        for marker in (
+            "engine_overloaded",
+            "overloaded",
+            "rate limit",
+            "ratelimit",
+            "429",
+            "temporarily unavailable",
+            "timeout",
+            "timed out",
+        )
+    )
+
+
+def _invoke_single_agent(prompt: str, kind: str = "quick", retries: int = 3) -> str:
     llm = _make_llm(kind)
-    return _message_text(llm.invoke(prompt)).strip()
+    last_error: Exception | None = None
+    for attempt in range(max(1, int(retries))):
+        try:
+            return _message_text(llm.invoke(prompt)).strip()
+        except Exception as exc:  # noqa: BLE001 - provider SDKs use several exception classes
+            last_error = exc
+            if not _is_retryable_llm_error(exc) or attempt >= retries - 1:
+                raise
+            time.sleep(min(2 ** attempt, 8))
+    raise last_error or RuntimeError("LLM call failed")
 
 
 def _pct(value: float | None) -> float | None:
@@ -315,97 +423,26 @@ def _return_from_close(closes, days: int) -> float | None:
     return (latest / prev) - 1
 
 
-def _collect_sector_snapshot(trade_date: str, lookback_days: int = 120) -> list[dict]:
-    analysis_dt = datetime.strptime(trade_date, "%Y-%m-%d").date()
-    start_dt = analysis_dt - timedelta(days=max(lookback_days, 90) * 2)
-    end_exclusive = analysis_dt + timedelta(days=1)
-    rows = []
-    for sector in SECTOR_ETFS:
-        symbol = sector["symbol"]
-        try:
-            data = yf_retry(
-                lambda s=symbol: yf.Ticker(s).history(
-                    start=start_dt.strftime("%Y-%m-%d"),
-                    end=end_exclusive.strftime("%Y-%m-%d"),
-                    auto_adjust=False,
-                )
-            )
-            data = data[data.index.date <= analysis_dt]
-            if data.empty:
-                raise ValueError("no historical rows returned")
-            closes = data["Close"].dropna()
-            volumes = data["Volume"].dropna()
-            latest_close = float(closes.iloc[-1])
-            sma20 = float(closes.tail(20).mean()) if len(closes) >= 20 else None
-            sma60 = float(closes.tail(60).mean()) if len(closes) >= 60 else None
-            avg_volume = float(volumes.tail(20).mean()) if len(volumes) >= 20 else None
-            latest_volume = float(volumes.iloc[-1]) if len(volumes) else None
-            ret_1d = _return_from_close(closes, 1)
-            ret_5d = _return_from_close(closes, 5)
-            ret_20d = _return_from_close(closes, 20)
-            ret_60d = _return_from_close(closes, 60)
-            volume_ratio = (
-                round(latest_volume / avg_volume, 2)
-                if latest_volume is not None and avg_volume not in (None, 0)
-                else None
-            )
-            score = 0.0
-            for ret, weight in [(ret_5d, 0.25), (ret_20d, 0.35), (ret_60d, 0.25)]:
-                if ret is not None:
-                    score += ret * weight * 100
-            if sma20 and latest_close > sma20:
-                score += 0.6
-            if sma60 and latest_close > sma60:
-                score += 0.8
-            if volume_ratio and volume_ratio > 1.15:
-                score += 0.35
-            rows.append(
-                {
-                    **sector,
-                    "price_date": data.index[-1].strftime("%Y-%m-%d"),
-                    "close": round(latest_close, 2),
-                    "return_1d": _pct(ret_1d),
-                    "return_5d": _pct(ret_5d),
-                    "return_20d": _pct(ret_20d),
-                    "return_60d": _pct(ret_60d),
-                    "sma20": round(sma20, 2) if sma20 else None,
-                    "sma60": round(sma60, 2) if sma60 else None,
-                    "volume_ratio": volume_ratio,
-                    "score": round(score, 2),
-                    "error": "",
-                }
-            )
-        except Exception as exc:  # noqa: BLE001 - sector screen should degrade by row
-            rows.append({**sector, "score": None, "error": str(exc)})
-    return sorted(
-        rows,
-        key=lambda item: item["score"] if item.get("score") is not None else -9999,
-        reverse=True,
+def _collect_sector_snapshot(
+    trade_date: str,
+    lookback_days: int = 120,
+    sector_type: str = "market",
+    max_candidates: int = 60,
+) -> dict:
+    return sector_service.collect_sector_snapshot(
+        trade_date=trade_date,
+        sector_type=sector_type,
+        lookback_days=lookback_days,
+        max_candidates=max_candidates,
     )
 
 
-def _sector_prompt(trade_date: str, rows: list[dict]) -> str:
-    return f"""你是一个独立的板块分析 Agent。请只基于下面截至 {trade_date} 的历史板块 ETF 数据做分析，不要使用未来信息，也不要假装看到了未提供的数据。
-
-任务：
-1. 分析当前日期各板块强弱、资金偏好和风险。
-2. 给出 3-5 个更有潜力的板块，并说明排序理由。
-3. 给出需要回避或谨慎的板块。
-4. 输出中文 Markdown，包含一个“潜力板块排序”表格，列为：排名、板块、代表ETF、核心理由、主要风险、观察触发条件。
-
-历史数据快照 JSON：
-```json
-{json.dumps(rows, ensure_ascii=False, indent=2)}
-```"""
+def _sector_prompt(snapshot: dict) -> str:
+    return sector_service.sector_prompt(snapshot)
 
 
 def _save_sector_report(trade_date: str, result: dict) -> None:
-    out_dir = _sector_report_dir()
-    out_dir.mkdir(parents=True, exist_ok=True)
-    _sector_report_path(trade_date).write_text(
-        json.dumps(result, ensure_ascii=False, indent=2, default=_json_default),
-        encoding="utf-8",
-    )
+    sector_service.save_sector_report(result)
 
 
 def _sector_report_dir() -> Path:
@@ -416,74 +453,46 @@ def _sector_report_path(trade_date: str) -> Path:
     return _sector_report_dir() / f"sector_report_{trade_date}.json"
 
 
-def _list_sector_reports(limit: int = 80) -> list[dict]:
-    root = _sector_report_dir()
-    if not root.exists():
-        return []
-    reports = []
-    for path in sorted(
-        root.glob("sector_report_*.json"),
-        key=lambda p: p.stat().st_mtime if p.exists() else 0,
-        reverse=True,
-    ):
-        try:
-            modified = path.stat().st_mtime
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
-            continue
-        date = str(data.get("date") or path.stem.replace("sector_report_", ""))
-        reports.append(
-            {
-                "date": date,
-                "path": str(path),
-                "modified": modified,
-                "modified_label": time.strftime(
-                    "%Y-%m-%d %H:%M:%S", time.localtime(modified)
-                ),
-            }
-        )
-        if len(reports) >= limit:
-            break
-    return reports
+def _list_sector_reports(limit: int = 80, sector_type: str | None = None) -> list[dict]:
+    return sector_service.list_sector_reports(sector_type=sector_type, limit=limit)
 
 
-def _load_sector_report(date: str = "") -> dict:
-    if date:
-        path = _sector_report_path(date)
-        if not path.exists():
-            raise FileNotFoundError(f"No saved sector report found for {date}")
-    else:
-        reports = _list_sector_reports(limit=1)
-        if not reports:
-            raise FileNotFoundError("No saved sector report found")
-        path = Path(reports[0]["path"])
-    return json.loads(path.read_text(encoding="utf-8"))
+def _load_sector_report(date: str = "", sector_type: str = "market") -> dict:
+    return sector_service.load_sector_report(date=date, sector_type=sector_type)
 
 
 def _run_sector_job(job_id: str, payload: dict) -> None:
     date = str(payload.get("date") or "").strip()
+    sector_type = str(payload.get("type") or payload.get("sector_type") or "market").strip()
     lookback_days = int(payload.get("lookback_days") or 120)
+    default_candidates = {"market": 8, "industry": 60, "concept": 80}.get(sector_type, 80)
+    max_candidates = int(payload.get("max_candidates") or default_candidates)
     with JOBS_LOCK:
         JOBS[job_id].update(
             {
                 "status": "running",
                 "mode": "sector",
-                "message": "正在收集板块数据",
+                "message": f"正在收集{sector_service.SECTOR_TYPES.get(sector_type, '板块')}数据",
                 "date": date,
+                "type": sector_type,
             }
         )
     try:
         if not date:
             raise ValueError("板块分析需要日期")
-        rows = _collect_sector_snapshot(date, lookback_days=lookback_days)
+        snapshot = _collect_sector_snapshot(
+            date,
+            lookback_days=lookback_days,
+            sector_type=sector_type,
+            max_candidates=max_candidates,
+        )
         with JOBS_LOCK:
             JOBS[job_id]["message"] = "正在调用板块分析 Agent"
-        report = _invoke_single_agent(_sector_prompt(date, rows), kind="quick")
+        report = _invoke_single_agent(_sector_prompt(snapshot), kind="quick")
         result = {
             "mode": "sector",
+            **snapshot,
             "date": date,
-            "lookback_days": lookback_days,
-            "sectors": rows,
             "report": report,
         }
         _save_sector_report(date, result)
@@ -497,7 +506,43 @@ def _run_sector_job(job_id: str, payload: dict) -> None:
             )
     except Exception as exc:  # noqa: BLE001
         with JOBS_LOCK:
-            JOBS[job_id].update({"status": "error", "message": str(exc)})
+            JOBS[job_id].update(_error_payload(exc))
+
+
+def _run_etf_job(job_id: str, payload: dict) -> None:
+    keyword = str(payload.get("keyword") or payload.get("sector") or "").strip()
+    date = str(payload.get("date") or "").strip()
+    with JOBS_LOCK:
+        JOBS[job_id].update(
+            {
+                "status": "running",
+                "mode": "etf",
+                "message": "正在搜索相关 ETF 与持仓",
+                "keyword": keyword,
+                "date": date,
+            }
+        )
+    try:
+        if not keyword:
+            raise ValueError("ETF 分析需要板块关键词")
+        if not date:
+            raise ValueError("ETF 分析需要日期")
+        seed = sector_service.build_etf_analysis(keyword, date, persist=False)
+        with JOBS_LOCK:
+            JOBS[job_id]["message"] = "正在调用 ETF 分析 Agent"
+        report = _invoke_single_agent(sector_service.etf_prompt(seed), kind="quick")
+        result = sector_service.build_etf_analysis(keyword, date, report=report)
+        with JOBS_LOCK:
+            JOBS[job_id].update(
+                {
+                    "status": "complete",
+                    "message": "ETF 分析完成",
+                    "result": result,
+                }
+            )
+    except Exception as exc:  # noqa: BLE001
+        with JOBS_LOCK:
+            JOBS[job_id].update(_error_payload(exc))
 
 
 def _safe_watchlist_name(name: str) -> str:
@@ -535,7 +580,7 @@ def _save_watchlist_tickers(name: str, tickers: list[str]) -> dict:
     folder.mkdir(parents=True, exist_ok=True)
     unique = []
     for ticker in tickers:
-        value = safe_ticker_component(str(ticker).strip().upper())
+        value = _normalize_user_ticker(str(ticker))
         if value and value not in unique:
             unique.append(value)
     data = {
@@ -585,7 +630,7 @@ def _compact_stock_report(report: dict) -> dict:
 
 def _watchlist_summary_prompt(name: str, date: str, reports: list[dict]) -> str:
     compact = [_compact_stock_report(item["report"]) for item in reports]
-    return f"""你是自选股组合汇总 Agent。下面是组合“{name}”在 {date} 逐个运行 TradingAgents 个股分析后的报告摘要。
+    return f"""你是自选股组合汇总 Agent。下面是组合“{name}”在 {date} 逐个运行 TA-Forecast 个股分析后的报告摘要。
 
 请输出中文 Markdown：
 1. 组合总览：整体机会、共同风险、市场风格。
@@ -597,6 +642,87 @@ def _watchlist_summary_prompt(name: str, date: str, reports: list[dict]) -> str:
 ```json
 {json.dumps(compact, ensure_ascii=False, indent=2)}
 ```"""
+
+
+def _rating_from_decision(text: str) -> str:
+    value = str(text or "")
+    explicit = (
+        re.search(r"\*\*Rating\*\*\s*:\s*([A-Za-z]+)", value, re.IGNORECASE)
+        or re.search(r"Rating\s*:\s*\**([A-Za-z]+)", value, re.IGNORECASE)
+        or re.search(r"评级\s*[:：]\s*([^\n]+)", value)
+    )
+    if explicit:
+        return explicit.group(1).replace("*", "").strip()
+    lowered = value.lower()
+    if "strong buy" in lowered:
+        return "Strong Buy"
+    if "buy" in lowered or "买入" in value:
+        return "Buy"
+    if "sell" in lowered or "卖出" in value:
+        return "Sell"
+    if "hold" in lowered or "持有" in value:
+        return "Hold"
+    return "-"
+
+
+def _local_watchlist_summary(name: str, date: str, reports: list[dict], errors: list[dict], reason: Exception | None = None) -> str:
+    rows = []
+    for item in reports:
+        report = item.get("report") or {}
+        ticker = item.get("ticker") or report.get("input", {}).get("ticker") or "-"
+        decision = str(report.get("decision") or "")
+        forecasts = report.get("forecasts") or []
+        first_forecast = forecasts[0] if forecasts else {}
+        price_range = "-"
+        if first_forecast:
+            price_range = f"{first_forecast.get('target_date', '-')}: {first_forecast.get('low', '-')} - {first_forecast.get('high', '-')}"
+        reason_text = re.sub(r"\s+", " ", decision).strip()[:160] or "详见个股报告"
+        rows.append(
+            {
+                "ticker": ticker,
+                "signal": item.get("signal") or _rating_from_decision(decision),
+                "rating": _rating_from_decision(decision),
+                "price_range": price_range,
+                "reason": reason_text,
+            }
+        )
+    buy_count = sum(1 for row in rows if str(row["rating"]).lower() in {"buy", "strong buy", "overweight"})
+    sell_count = sum(1 for row in rows if "sell" in str(row["rating"]).lower())
+    hold_count = max(0, len(rows) - buy_count - sell_count)
+    reason_line = f"\n\n> 自选股汇总 Agent 调用失败，已使用本地规则生成降级汇总。错误：{reason}" if reason else ""
+    lines = [
+        f"## {name} 自选股汇总（{date}）",
+        reason_line.strip(),
+        "",
+        "### 组合总览",
+        "",
+        f"- 已完成 {len(rows)} 只标的分析；买入倾向 {buy_count} 只，持有/观望 {hold_count} 只，卖出/减仓倾向 {sell_count} 只。",
+        f"- 个股分析失败 {len(errors)} 只，失败标的不会纳入排序。",
+        "- 这是本地降级汇总，保留已有个股报告结论，不额外编造新的宏观或行业判断。",
+        "",
+        "### 个股排序表",
+        "",
+        "| 排名 | Ticker | 建议动作 | 价格区间/触发 | 主要理由 |",
+        "|---:|---|---|---|---|",
+    ]
+    for index, row in enumerate(rows, start=1):
+        lines.append(
+            f"| {index} | {row['ticker']} | {row['rating'] or row['signal']} | {row['price_range']} | {row['reason']} |"
+        )
+    if errors:
+        lines.extend(["", "### 失败标的", ""])
+        for error in errors:
+            lines.append(f"- {error.get('ticker', '-')}: {error.get('message', '未知错误')}")
+    lines.extend(
+        [
+            "",
+            "### 仓位建议",
+            "",
+            "- 在模型服务恢复前，组合层面先按个股最终报告执行，不因为汇总失败而放大仓位。",
+            "- 优先跟踪已有价格预测区间、风险员结论和最终决策中的触发条件。",
+        ]
+    )
+    return "\n".join(line for line in lines if line is not None)
 
 
 def _save_watchlist_summary(name: str, date: str, result: dict) -> None:
@@ -664,9 +790,18 @@ def _load_watchlist_report(name: str, date: str = "") -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def _run_stock_analysis(ticker: str, date: str, asset_type: str, analysts=None) -> tuple[dict, str]:
+def _run_stock_analysis(
+    ticker: str,
+    date: str,
+    asset_type: str,
+    analysts=None,
+    config_overrides: dict | None = None,
+) -> tuple[dict, str]:
+    ticker = _normalize_user_ticker(ticker)
     selected = analysts or ["market", "social", "news", "fundamentals", "reflection"]
     config = DEFAULT_CONFIG.copy()
+    if config_overrides:
+        config.update(config_overrides)
     graph = TradingAgentsGraph(
         selected_analysts=tuple(selected),
         debug=False,
@@ -678,8 +813,21 @@ def _run_stock_analysis(ticker: str, date: str, asset_type: str, analysts=None) 
     return result, signal
 
 
+def _load_existing_stock_report(ticker: str, date: str) -> tuple[dict, str]:
+    try:
+        state, resolved_ticker, resolved_date = _load_state_from_disk(ticker, date)
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise FileNotFoundError(f"Saved report for {ticker} on {date} is not readable") from exc
+    if not _state_has_report_payload(state):
+        raise FileNotFoundError(f"Saved report for {ticker} on {date} is incomplete")
+    report = _normalize_state(state, ticker=resolved_ticker, date=resolved_date)
+    signal = str(state.get("signal") or _rating_from_decision(report.get("decision", "")) or "").strip()
+    report["signal"] = signal
+    return report, signal
+
+
 def _run_analysis_job(job_id: str, payload: dict) -> None:
-    ticker = str(payload.get("ticker") or "NVDA").strip().upper()
+    ticker = _normalize_user_ticker(str(payload.get("ticker") or ""), default="NVDA")
     date = str(payload.get("date") or "").strip()
     asset_type = str(payload.get("asset_type") or "stock").strip() or "stock"
     analysts = payload.get("analysts") or [
@@ -712,12 +860,7 @@ def _run_analysis_job(job_id: str, payload: dict) -> None:
             )
     except Exception as exc:  # noqa: BLE001 - surface errors to the local UI
         with JOBS_LOCK:
-            JOBS[job_id].update(
-                {
-                    "status": "error",
-                    "message": str(exc),
-                }
-            )
+            JOBS[job_id].update(_error_payload(exc))
 
 
 def _run_watchlist_job(job_id: str, payload: dict) -> None:
@@ -725,7 +868,7 @@ def _run_watchlist_job(job_id: str, payload: dict) -> None:
     date = str(payload.get("date") or "").strip()
     asset_type = str(payload.get("asset_type") or "stock").strip() or "stock"
     tickers = payload.get("tickers") or _load_watchlist_tickers(name)
-    tickers = [safe_ticker_component(str(item).strip().upper()) for item in tickers]
+    tickers = [_normalize_user_ticker(str(item)) for item in tickers]
     tickers = [item for item in dict.fromkeys(tickers) if item]
     with JOBS_LOCK:
         JOBS[job_id].update(
@@ -750,7 +893,7 @@ def _run_watchlist_job(job_id: str, payload: dict) -> None:
             with JOBS_LOCK:
                 JOBS[job_id].update(
                     {
-                        "message": f"正在分析 {ticker}",
+                        "message": f"正在检查 {ticker} 已有报告",
                         "progress": {
                             "current": index,
                             "done": index - 1,
@@ -759,10 +902,22 @@ def _run_watchlist_job(job_id: str, payload: dict) -> None:
                     }
                 )
             try:
-                report, signal = _run_stock_analysis(ticker, date, asset_type)
-                reports.append({"ticker": ticker, "signal": signal, "report": report})
+                try:
+                    report, signal = _load_existing_stock_report(ticker, date)
+                    source = "cached"
+                except FileNotFoundError:
+                    with JOBS_LOCK:
+                        JOBS[job_id]["message"] = f"缺少 {ticker} 报告，正在补充目标日分析"
+                    report, signal = _run_stock_analysis(
+                        ticker,
+                        date,
+                        asset_type,
+                        config_overrides={"reflection_preprocess_enabled": False},
+                    )
+                    source = "generated"
+                reports.append({"ticker": ticker, "signal": signal, "report": report, "source": source})
             except Exception as exc:  # noqa: BLE001 - keep the rest of the list moving
-                errors.append({"ticker": ticker, "error": str(exc)})
+                errors.append({"ticker": ticker, **_error_payload(exc)})
             with JOBS_LOCK:
                 JOBS[job_id]["progress"] = {"done": index, "total": len(tickers)}
 
@@ -776,10 +931,16 @@ def _run_watchlist_job(job_id: str, payload: dict) -> None:
                     "progress": {"done": len(tickers), "total": len(tickers)},
                 }
             )
-        summary = _invoke_single_agent(
-            _watchlist_summary_prompt(name, date, reports),
-            kind="deep",
-        )
+        summary_error = None
+        try:
+            summary = _invoke_single_agent(
+                _watchlist_summary_prompt(name, date, reports),
+                kind="deep",
+                retries=3,
+            )
+        except Exception as exc:  # noqa: BLE001 - keep completed stock reports usable
+            summary_error = _error_payload(exc)
+            summary = _local_watchlist_summary(name, date, reports, errors, reason=exc)
         result = {
             "mode": "watchlist",
             "name": name,
@@ -789,6 +950,7 @@ def _run_watchlist_job(job_id: str, payload: dict) -> None:
             "reports": reports,
             "errors": errors,
             "summary": summary,
+            "summary_error": summary_error,
         }
         _save_watchlist_summary(name, date, result)
         with JOBS_LOCK:
@@ -801,7 +963,7 @@ def _run_watchlist_job(job_id: str, payload: dict) -> None:
             )
     except Exception as exc:  # noqa: BLE001
         with JOBS_LOCK:
-            JOBS[job_id].update({"status": "error", "message": str(exc)})
+            JOBS[job_id].update(_error_payload(exc))
 
 
 def _queue_job(mode: str, payload: dict) -> dict:
@@ -817,6 +979,7 @@ def _queue_job(mode: str, payload: dict) -> dict:
     target = {
         "stock": _run_analysis_job,
         "sector": _run_sector_job,
+        "etf": _run_etf_job,
         "watchlist": _run_watchlist_job,
     }[mode]
     worker = threading.Thread(target=target, args=(job_id, payload), daemon=True)
@@ -825,7 +988,7 @@ def _queue_job(mode: str, payload: dict) -> dict:
 
 
 class DashboardHandler(BaseHTTPRequestHandler):
-    server_version = "TradingAgentsDashboard/0.2"
+    server_version = "TAForecastDashboard/0.2"
 
     def log_message(self, fmt: str, *args) -> None:
         return
@@ -859,6 +1022,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
         try:
             if path in {"/", "/index.html"}:
                 self._send_file(STATIC_DIR / "index.html")
+            elif path == "/sector":
+                self._send_file(STATIC_DIR / "sector.html")
+            elif path == "/stock":
+                self._send_file(STATIC_DIR / "stock.html")
+            elif path == "/etf":
+                self._send_file(STATIC_DIR / "etf.html")
+            elif path == "/watchlist":
+                self._send_file(STATIC_DIR / "watchlist.html")
             elif path.startswith("/static/"):
                 rel = path.removeprefix("/static/").lstrip("/")
                 self._send_file(STATIC_DIR / rel)
@@ -875,10 +1046,20 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 )
             elif path == "/api/sector/reports":
                 limit = int(query.get("limit", ["80"])[0])
-                self._send_json({"reports": _list_sector_reports(limit=limit)})
+                sector_type = query.get("type", [None])[0] or None
+                self._send_json({"reports": _list_sector_reports(limit=limit, sector_type=sector_type)})
             elif path == "/api/sector/report":
                 date = query.get("date", [""])[0]
-                self._send_json({"report": _load_sector_report(date)})
+                sector_type = query.get("type", ["market"])[0]
+                self._send_json({"report": _load_sector_report(date, sector_type)})
+            elif path == "/api/etf/reports":
+                keyword = query.get("keyword", [""])[0]
+                limit = int(query.get("limit", ["80"])[0])
+                self._send_json({"reports": sector_service.list_etf_reports(keyword=keyword, limit=limit)})
+            elif path == "/api/etf/report":
+                keyword = query.get("keyword", [""])[0]
+                date = query.get("date", [""])[0]
+                self._send_json({"report": sector_service.load_etf_report(keyword=keyword, date=date)})
             elif path == "/api/memory":
                 ticker = query.get("ticker", [None])[0]
                 limit = int(query.get("limit", ["30"])[0])
@@ -920,6 +1101,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             elif parsed.path == "/api/sector/analyze":
                 job = _queue_job("sector", payload)
                 self._send_json({"job_id": job["id"], "job": job}, status=202)
+            elif parsed.path == "/api/etf/analyze":
+                job = _queue_job("etf", payload)
+                self._send_json({"job_id": job["id"], "job": job}, status=202)
             elif parsed.path == "/api/watchlist/analyze":
                 job = _queue_job("watchlist", payload)
                 self._send_json({"job_id": job["id"], "job": job}, status=202)
@@ -929,7 +1113,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json({"watchlist": data})
             elif parsed.path == "/api/watchlists/add":
                 name = _safe_watchlist_name(str(payload.get("name") or "默认自选"))
-                ticker = safe_ticker_component(str(payload.get("ticker") or "").strip().upper())
+                ticker = _normalize_user_ticker(str(payload.get("ticker") or ""))
                 if not ticker:
                     raise ValueError("Ticker 不能为空")
                 tickers = _load_watchlist_tickers(name)
@@ -939,7 +1123,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json({"watchlist": data})
             elif parsed.path == "/api/watchlists/remove":
                 name = _safe_watchlist_name(str(payload.get("name") or "默认自选"))
-                ticker = safe_ticker_component(str(payload.get("ticker") or "").strip().upper())
+                ticker = _normalize_user_ticker(str(payload.get("ticker") or ""))
                 tickers = [item for item in _load_watchlist_tickers(name) if item != ticker]
                 data = _save_watchlist_tickers(name, tickers)
                 self._send_json({"watchlist": data})
@@ -950,12 +1134,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="TradingAgents local report dashboard")
+    parser = argparse.ArgumentParser(description="TA-Forecast local report dashboard")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
     server = ThreadingHTTPServer((args.host, args.port), DashboardHandler)
-    print(f"TradingAgents report dashboard: http://{args.host}:{args.port}")
+    print(f"TA-Forecast report dashboard: http://{args.host}:{args.port}")
     server.serve_forever()
 
 

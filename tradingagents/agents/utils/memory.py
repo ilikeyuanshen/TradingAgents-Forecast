@@ -1,5 +1,6 @@
 """Append-only markdown decision log for TradingAgents."""
 
+import json
 import re
 from pathlib import Path
 
@@ -12,7 +13,18 @@ class TradingMemoryLog:
     # HTML comment: cannot appear in LLM prose output, safe as a hard delimiter
     _SEPARATOR = "\n\n<!-- ENTRY_END -->\n\n"
     # Precompiled patterns — avoids re-compilation on every load_entries() call
-    _DECISION_RE = re.compile(r"DECISION:\n(.*?)(?=\nREFLECTION:|\Z)", re.DOTALL)
+    _DECISION_RE = re.compile(
+        r"DECISION:\n(.*?)(?=\n(?:PRICE_FORECASTS|RUN_CONTEXT|REFLECTION):|\Z)",
+        re.DOTALL,
+    )
+    _PRICE_FORECASTS_RE = re.compile(
+        r"PRICE_FORECASTS:\n(.*?)(?=\n(?:RUN_CONTEXT|REFLECTION):|\Z)",
+        re.DOTALL,
+    )
+    _RUN_CONTEXT_RE = re.compile(
+        r"RUN_CONTEXT:\n(.*?)(?=\nREFLECTION:|\Z)",
+        re.DOTALL,
+    )
     _REFLECTION_RE = re.compile(r"REFLECTION:\n(.*?)$", re.DOTALL)
 
     def __init__(self, config: dict = None):
@@ -24,6 +36,12 @@ class TradingMemoryLog:
             self._log_path.parent.mkdir(parents=True, exist_ok=True)
         # Optional cap on resolved entries. None disables rotation.
         self._max_entries = cfg.get("memory_log_max_entries")
+        self._reflection_error_threshold_pct = float(
+            cfg.get("reflection_error_threshold_pct", 0.03)
+        )
+        self._reflection_context_max_chars = int(
+            cfg.get("reflection_context_max_chars", 1200)
+        )
 
     # --- Write path (Phase A) ---
 
@@ -32,6 +50,7 @@ class TradingMemoryLog:
         ticker: str,
         trade_date: str,
         final_trade_decision: str,
+        final_state: dict | None = None,
     ) -> None:
         """Append pending entry at end of propagate(). No LLM call."""
         if not self._log_path:
@@ -44,7 +63,19 @@ class TradingMemoryLog:
                     return
         rating = parse_rating(final_trade_decision)
         tag = f"[{trade_date} | {ticker} | {rating} | pending]"
-        entry = f"{tag}\n\nDECISION:\n{final_trade_decision}{self._SEPARATOR}"
+        forecasts = self.extract_price_forecasts(final_trade_decision)
+        run_context = self._build_run_context(final_state, final_trade_decision)
+        entry = (
+            f"{tag}\n\n"
+            f"DECISION:\n{final_trade_decision}\n\n"
+            f"PRICE_FORECASTS:\n```json\n"
+            f"{json.dumps(forecasts, ensure_ascii=False, indent=2)}\n"
+            f"```\n\n"
+            f"RUN_CONTEXT:\n```json\n"
+            f"{json.dumps(run_context, ensure_ascii=False, indent=2, default=str)}\n"
+            f"```"
+            f"{self._SEPARATOR}"
+        )
         with open(self._log_path, "a", encoding="utf-8") as f:
             f.write(entry)
 
@@ -92,6 +123,118 @@ class TradingMemoryLog:
         if cross:
             parts.append("Recent cross-ticker lessons:")
             parts.extend(self._format_reflection_only(e) for e in cross)
+        return "\n\n".join(parts)
+
+    def has_price_forecast_for_target(self, ticker: str, target_date: str) -> bool:
+        """Whether same-ticker memory contains a usable prior forecast for target_date."""
+        for entry in self.load_entries():
+            if entry.get("ticker") != ticker or str(entry.get("date", "")) >= str(target_date):
+                continue
+            for forecast in entry.get("price_forecasts", []):
+                if (
+                    str(forecast.get("target_date", "")).strip() == str(target_date)
+                    and forecast.get("low") is not None
+                    and forecast.get("high") is not None
+                ):
+                    return True
+        return False
+
+    def get_prediction_reflection_context(
+        self,
+        ticker: str,
+        trade_date: str,
+        actual_close: tuple[float, str] | None = None,
+        n_cases: int = 5,
+    ) -> str:
+        """Return prior forecasts targeting ``trade_date`` for Reflection Analyst audit."""
+        entries = [
+            e for e in self.load_entries()
+            if e.get("ticker") == ticker and str(e.get("date", "")) < str(trade_date)
+        ]
+        if not entries:
+            return (
+                f"No prior stored decisions for {ticker} before {trade_date}; "
+                "the Reflection Analyst should report that no forecast audit is available."
+            )
+
+        if (
+            not isinstance(actual_close, tuple)
+            or len(actual_close) != 2
+            or actual_close[0] is None
+        ):
+            actual_price = None
+            actual_date = None
+        else:
+            actual_price = float(actual_close[0])
+            actual_date = str(actual_close[1])
+
+        matching_cases: list[dict] = []
+        for entry in entries:
+            for forecast in entry.get("price_forecasts", []):
+                if str(forecast.get("target_date", "")).strip() == str(trade_date):
+                    matching_cases.append(
+                        self._score_forecast_case(entry, forecast, actual_price)
+                    )
+
+        if not matching_cases:
+            return (
+                f"No prior price forecasts for {ticker} targeted {trade_date}. "
+                "The Reflection Analyst should state that there is not enough "
+                "forecast history for an error report yet."
+            )
+
+        matching_cases.sort(
+            key=lambda c: c.get("miss_pct") if c.get("miss_pct") is not None else -1,
+            reverse=True,
+        )
+        matching_cases = matching_cases[:n_cases]
+
+        parts = [f"Reflection audit input for {ticker} on {trade_date}."]
+        if actual_price is None:
+            parts.append(
+                "Actual close for the target date is unavailable, so compare forecast "
+                "quality qualitatively and state that numeric deviation cannot be scored."
+            )
+        else:
+            parts.append(
+                f"Actual close: {actual_price:.4f}"
+                + (f" on {actual_date}." if actual_date else ".")
+            )
+
+        parts.append("Prior forecasts that targeted this date:")
+        large_miss_cases = []
+        for case in matching_cases:
+            forecast = case["forecast"]
+            miss_text = (
+                "n/a"
+                if case.get("miss_pct") is None
+                else f"{case['miss_pct']:.2%}"
+            )
+            parts.append(
+                "- "
+                f"Forecast made on {case['entry']['date']}: "
+                f"range {forecast.get('low')} to {forecast.get('high')}, "
+                f"confidence {forecast.get('confidence') or 'n/a'}, "
+                f"miss {miss_text}, status {case['status']}. "
+                f"Rationale: {forecast.get('rationale') or 'n/a'}"
+            )
+            if case.get("large_miss"):
+                large_miss_cases.append(case)
+
+        if not large_miss_cases:
+            parts.append(
+                "No forecast exceeded the large-bias threshold "
+                f"({self._reflection_error_threshold_pct:.1%}); summarize any small "
+                "calibration issues without over-expanding prior context."
+            )
+            return "\n".join(parts)
+
+        parts.append(
+            "Large-bias prior cases. Inspect these forecast-day reports, debates, "
+            "risk discussion, and final decision to identify the likely error source:"
+        )
+        for case in large_miss_cases:
+            parts.append(self._format_large_miss_context(case))
         return "\n\n".join(parts)
 
     # --- Update path (Phase B) ---
@@ -275,8 +418,17 @@ class TradingMemoryLog:
         }
         body = "\n".join(lines[1:]).strip()
         decision_match = self._DECISION_RE.search(body)
+        forecast_match = self._PRICE_FORECASTS_RE.search(body)
+        context_match = self._RUN_CONTEXT_RE.search(body)
         reflection_match = self._REFLECTION_RE.search(body)
         entry["decision"] = decision_match.group(1).strip() if decision_match else ""
+        entry["price_forecasts"] = self._parse_forecast_section(
+            forecast_match.group(1).strip() if forecast_match else "",
+            entry["decision"],
+        )
+        entry["run_context"] = self._parse_json_section(
+            context_match.group(1).strip() if context_match else ""
+        )
         entry["reflection"] = reflection_match.group(1).strip() if reflection_match else ""
         return entry
 
@@ -286,6 +438,11 @@ class TradingMemoryLog:
         holding = e["holding"] or "n/a"
         tag = f"[{e['date']} | {e['ticker']} | {e['rating']} | {raw} | {alpha} | {holding}]"
         parts = [tag, f"DECISION:\n{e['decision']}"]
+        if e.get("price_forecasts"):
+            parts.append(
+                "PRICE_FORECASTS:\n"
+                + json.dumps(e["price_forecasts"], ensure_ascii=False, indent=2)
+            )
         if e["reflection"]:
             parts.append(f"REFLECTION:\n{e['reflection']}")
         return "\n\n".join(parts)
@@ -297,3 +454,174 @@ class TradingMemoryLog:
         text = e["decision"][:300]
         suffix = "..." if len(e["decision"]) > 300 else ""
         return f"{tag}\n{text}{suffix}"
+
+    @staticmethod
+    def extract_price_forecasts(decision_text: str) -> list[dict]:
+        """Extract the rendered Portfolio Manager forecast table from markdown."""
+        forecasts: list[dict] = []
+        in_table = False
+        for raw_line in decision_text.splitlines():
+            line = raw_line.strip()
+            if line.lower().startswith("**price forecasts**"):
+                in_table = True
+                continue
+            if not in_table:
+                continue
+            if not line:
+                continue
+            if not line.startswith("|"):
+                if forecasts:
+                    break
+                continue
+            cells = [cell.strip() for cell in line.strip("|").split("|")]
+            if not cells:
+                continue
+            first = cells[0].lower()
+            if first == "target date" or set(first.replace("-", "").replace(":", "")) <= {" "}:
+                continue
+            if len(cells) < 5:
+                continue
+            forecasts.append({
+                "target_date": cells[0],
+                "low": TradingMemoryLog._parse_float(cells[1]),
+                "high": TradingMemoryLog._parse_float(cells[2]),
+                "confidence": cells[3].lower() or None,
+                "rationale": cells[4],
+            })
+        return forecasts
+
+    @staticmethod
+    def _parse_float(value: str) -> float | None:
+        cleaned = re.sub(r"[^0-9.+-]", "", value.replace(",", ""))
+        if cleaned in {"", "+", "-", ".", "+.", "-."}:
+            return None
+        try:
+            return float(cleaned)
+        except ValueError:
+            return None
+
+    @staticmethod
+    def _strip_json_fence(text: str) -> str:
+        stripped = text.strip()
+        if stripped.startswith("```"):
+            lines = stripped.splitlines()
+            if lines:
+                lines = lines[1:]
+            if lines and lines[-1].strip() == "```":
+                lines = lines[:-1]
+            stripped = "\n".join(lines).strip()
+        return stripped
+
+    @classmethod
+    def _parse_json_section(cls, text: str):
+        stripped = cls._strip_json_fence(text)
+        if not stripped:
+            return {}
+        try:
+            return json.loads(stripped)
+        except json.JSONDecodeError:
+            return {}
+
+    @classmethod
+    def _parse_forecast_section(cls, text: str, decision_text: str) -> list[dict]:
+        stripped = cls._strip_json_fence(text)
+        if stripped:
+            try:
+                parsed = json.loads(stripped)
+                if isinstance(parsed, list):
+                    return parsed
+            except json.JSONDecodeError:
+                pass
+        return cls.extract_price_forecasts(decision_text)
+
+    @staticmethod
+    def _build_run_context(final_state: dict | None, final_trade_decision: str) -> dict:
+        if not final_state:
+            return {"final_trade_decision": final_trade_decision}
+        keys = [
+            "market_report",
+            "sentiment_report",
+            "news_report",
+            "fundamentals_report",
+            "reflection_report",
+            "investment_debate_state",
+            "investment_plan",
+            "trader_investment_plan",
+            "risk_debate_state",
+            "final_trade_decision",
+        ]
+        context = {key: final_state.get(key, "") for key in keys}
+        if not context.get("final_trade_decision"):
+            context["final_trade_decision"] = final_trade_decision
+        return context
+
+    def _score_forecast_case(
+        self,
+        entry: dict,
+        forecast: dict,
+        actual_price: float | None,
+    ) -> dict:
+        low = forecast.get("low")
+        high = forecast.get("high")
+        miss_pct = None
+        status = "actual unavailable"
+        large_miss = False
+
+        if actual_price is not None and low is not None and high is not None:
+            lower, upper = sorted([float(low), float(high)])
+            if lower <= actual_price <= upper:
+                miss = 0.0
+                status = "inside forecast range"
+            elif actual_price < lower:
+                miss = lower - actual_price
+                status = "actual below forecast range"
+            else:
+                miss = actual_price - upper
+                status = "actual above forecast range"
+            miss_pct = miss / actual_price if actual_price else None
+            large_miss = (
+                miss_pct is not None
+                and miss_pct >= self._reflection_error_threshold_pct
+            )
+        elif actual_price is not None:
+            status = "forecast range missing numeric bounds"
+
+        return {
+            "entry": entry,
+            "forecast": forecast,
+            "miss_pct": miss_pct,
+            "status": status,
+            "large_miss": large_miss,
+        }
+
+    def _format_large_miss_context(self, case: dict) -> str:
+        entry = case["entry"]
+        context = entry.get("run_context") or {}
+        sections = [
+            ("Forecast-day final decision", context.get("final_trade_decision") or entry.get("decision", "")),
+            ("Market Analyst", context.get("market_report", "")),
+            ("Sentiment Analyst", context.get("sentiment_report", "")),
+            ("News Analyst", context.get("news_report", "")),
+            ("Fundamentals Analyst", context.get("fundamentals_report", "")),
+            ("Reflection Analyst", context.get("reflection_report", "")),
+            ("Research debate", (context.get("investment_debate_state") or {}).get("history", "")),
+            ("Research manager", context.get("investment_plan", "")),
+            ("Trader", context.get("trader_investment_plan", "")),
+            ("Risk debate", (context.get("risk_debate_state") or {}).get("history", "")),
+        ]
+        parts = [
+            f"Forecast made on {entry['date']} for {entry['ticker']} "
+            f"missed by {case['miss_pct']:.2%}.",
+        ]
+        for title, text in sections:
+            clipped = self._clip_text(str(text or ""), self._reflection_context_max_chars)
+            if clipped:
+                parts.append(f"{title}:\n{clipped}")
+        return "\n\n".join(parts)
+
+    @staticmethod
+    def _clip_text(text: str, max_chars: int) -> str:
+        cleaned = text.strip()
+        if not cleaned or len(cleaned) <= max_chars:
+            return cleaned
+        return cleaned[:max_chars].rstrip() + "\n...[truncated]"

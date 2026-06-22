@@ -96,6 +96,19 @@ def resolve_instrument_identity(ticker: str) -> dict:
     from tradingagents.dataflows.symbol_utils import normalize_symbol
 
     try:
+        from tradingagents.dataflows.akshare import resolve_a_share_identity
+
+        a_share_identity = resolve_a_share_identity(ticker)
+        if a_share_identity:
+            return {
+                key: value
+                for key, value in a_share_identity.items()
+                if value and key != "symbol"
+            }
+    except Exception as exc:  # noqa: BLE001 - fail open, yfinance may still work
+        logger.debug("Could not resolve A-share identity for %s: %s", ticker, exc)
+
+    try:
         info = yf.Ticker(normalize_symbol(ticker)).info or {}
     except Exception as exc:  # noqa: BLE001 — fail open, never block the run
         logger.debug("Could not resolve instrument identity for %s: %s", ticker, exc)
@@ -153,6 +166,11 @@ def build_instrument_context(
             details.append(f"Industry: {industry}")
         if identity.get("exchange"):
             details.append(f"Exchange: {identity['exchange']}")
+        if identity.get("code") and identity.get("name"):
+            details.append(
+                f"Use ticker `{ticker}` for tool calls and the company name "
+                f"{identity['name']} in narrative when helpful"
+            )
 
     if details:
         context += (

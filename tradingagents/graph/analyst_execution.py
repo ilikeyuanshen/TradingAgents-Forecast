@@ -8,7 +8,7 @@ class AnalystNodeSpec:
     key: str
     agent_node: str
     clear_node: str
-    tool_node: str
+    tool_node: str | None
     report_key: str
 
 
@@ -50,6 +50,13 @@ ANALYST_NODE_SPECS: dict[str, AnalystNodeSpec] = {
         clear_node="Msg Clear Fundamentals",
         tool_node="tools_fundamentals",
         report_key="fundamentals_report",
+    ),
+    "reflection": AnalystNodeSpec(
+        key="reflection",
+        agent_node="Reflection Analyst",
+        clear_node="Msg Clear Reflection",
+        tool_node=None,
+        report_key="reflection_report",
     ),
 }
 

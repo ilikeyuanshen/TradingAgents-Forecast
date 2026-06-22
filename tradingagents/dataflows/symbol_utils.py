@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import logging
 import re
+from contextlib import suppress
 
 # NoMarketDataError lives in the vendor-error taxonomy (errors.py); re-exported
 # here for the many call sites that import it alongside normalize_symbol.
@@ -71,6 +72,7 @@ _ALIASES = {
 
 # Yahoo symbols may contain letters, digits, and these structural characters.
 _YAHOO_SAFE = re.compile(r"^[A-Za-z0-9._\-\^=]+$")
+_A_SHARE_CODE = re.compile(r"^(?P<code>\d{6})(?:\.(?:SZ|SS|SH))?$", re.IGNORECASE)
 
 
 # Crypto quote currencies that all map to Yahoo's USD pair. Yahoo lists only
@@ -96,6 +98,25 @@ def _normalize_crypto(s: str) -> str | None:
     return None
 
 
+def _a_share_suffix(code: str) -> str:
+    return ".SS" if code.startswith(("5", "6", "9")) else ".SZ"
+
+
+def normalize_a_share_symbol(raw: str) -> str | None:
+    """Normalize A-share code syntax without network access."""
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    match = _A_SHARE_CODE.fullmatch(raw.strip())
+    if not match:
+        return None
+    code = match.group("code")
+    return f"{code}{_a_share_suffix(code)}"
+
+
+def _contains_cjk(value: str) -> bool:
+    return any("\u4e00" <= ch <= "\u9fff" for ch in str(value or ""))
+
+
 def normalize_symbol(raw: str) -> str:
     """Map a user/broker symbol to its canonical Yahoo Finance symbol.
 
@@ -113,6 +134,18 @@ def normalize_symbol(raw: str) -> str:
     """
     if not isinstance(raw, str) or not raw.strip():
         return raw
+
+    a_share_code = normalize_a_share_symbol(raw)
+    if a_share_code:
+        return a_share_code
+
+    if _contains_cjk(raw):
+        with suppress(Exception):
+            from .akshare import resolve_a_share_identity
+
+            identity = resolve_a_share_identity(raw)
+            if identity and identity.get("symbol"):
+                return str(identity["symbol"]).upper()
 
     s = raw.strip().upper()
     # Broker CFD/qualifier suffixes Yahoo never uses.

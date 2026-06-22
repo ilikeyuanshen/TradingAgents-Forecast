@@ -64,6 +64,25 @@ class ResolveInstrumentIdentityTests(unittest.TestCase):
         mock.assert_called_once()  # second call served from cache
         self.assertEqual(first, second)
 
+    def test_resolves_a_share_identity_from_akshare(self):
+        with patch(
+            "tradingagents.dataflows.akshare.resolve_a_share_identity",
+            return_value={
+                "symbol": "002050.SZ",
+                "code": "002050",
+                "name": "三花智控",
+                "company_name": "三花智控",
+                "exchange": "SZSE",
+                "quote_type": "EQUITY",
+            },
+        ), patch("tradingagents.agents.utils.agent_utils.yf.Ticker") as mock:
+            identity = resolve_instrument_identity("002050.SZ")
+
+        mock.assert_not_called()
+        self.assertEqual(identity["company_name"], "三花智控")
+        self.assertEqual(identity["code"], "002050")
+        self.assertEqual(identity["exchange"], "SZSE")
+
 
 @pytest.mark.unit
 class BuildInstrumentContextTests(unittest.TestCase):
@@ -94,6 +113,15 @@ class BuildInstrumentContextTests(unittest.TestCase):
         )
         self.assertIn("Name: Bitcoin USD", context)
         self.assertIn("crypto asset rather than a company", context)
+
+    def test_a_share_context_mentions_name_and_tool_ticker(self):
+        context = build_instrument_context(
+            "002050.SZ",
+            "stock",
+            {"company_name": "三花智控", "name": "三花智控", "code": "002050", "exchange": "SZSE"},
+        )
+        self.assertIn("Company: 三花智控", context)
+        self.assertIn("Use ticker `002050.SZ` for tool calls", context)
 
 
 @pytest.mark.unit

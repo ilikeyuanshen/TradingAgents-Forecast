@@ -77,6 +77,25 @@ _MINIMAX_MODELS: dict[str, list[ModelOption]] = {
     ],
 }
 
+_KIMI_MODELS: dict[str, list[ModelOption]] = {
+    "quick": [
+        ("Moonshot V1 32K - Balanced default", "moonshot-v1-32k"),
+        ("Moonshot V1 8K - Lower-cost short context", "moonshot-v1-8k"),
+        ("Moonshot V1 128K - Long context", "moonshot-v1-128k"),
+        ("Kimi K2.7 Code Highspeed - Fast coding/agent model, 256K ctx", "kimi-k2.7-code-highspeed"),
+        ("Kimi K2.6 - Strong general model, 256K ctx", "kimi-k2.6"),
+        ("Custom model ID", "custom"),
+    ],
+    "deep": [
+        ("Moonshot V1 128K - Long-context default", "moonshot-v1-128k"),
+        ("Moonshot V1 32K - Balanced alternative", "moonshot-v1-32k"),
+        ("Kimi K2.7 Code - Strongest Kimi coding/agent model, 256K ctx", "kimi-k2.7-code"),
+        ("Kimi K2.6 - Strong general model, 256K ctx", "kimi-k2.6"),
+        ("Kimi K2.5 - Previous-gen multimodal model, 256K ctx", "kimi-k2.5"),
+        ("Custom model ID", "custom"),
+    ],
+}
+
 
 MODEL_OPTIONS: ProviderModeOptions = {
     "openai": {
@@ -189,7 +208,7 @@ MODEL_OPTIONS: ProviderModeOptions = {
     # stale. The endpoint + key are wired by the provider; the user picks the
     # model their account has access to.
     "mistral": _CUSTOM_ONLY,
-    "kimi": _CUSTOM_ONLY,
+    "kimi": _KIMI_MODELS,
     "groq": _CUSTOM_ONLY,
     "nvidia": _CUSTOM_ONLY,
     # Bedrock model IDs / cross-region inference profile IDs are user-specified.

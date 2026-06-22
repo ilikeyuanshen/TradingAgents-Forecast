@@ -1,0 +1,149 @@
+﻿<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>自选股分析 - TA-Forecast 工作台</title>
+    <link rel="stylesheet" href="static/styles.css" />
+  </head>
+  <body data-static-site="true" data-page="watchlist">
+    <div class="cosmos-bg" aria-hidden="true"></div>
+    <div class="app-shell">
+      <aside class="star-rail">
+        <a class="rail-brand" href="index.html" aria-label="TA-Forecast 首页">
+          <span class="brand-gem">TA</span>
+          <span>
+            <strong>TA-Forecast</strong>
+            <small>本地分析工作台</small>
+          </span>
+        </a>
+
+        <nav class="rail-nav" aria-label="分析页面">
+          <a class="rail-link" data-page="sector" href="sector.html">
+            <span class="rail-icon">板</span>
+            <span>板块分析</span>
+          </a>
+          <a class="rail-link" data-page="stock" href="stock.html">
+            <span class="rail-icon">股</span>
+            <span>个股分析</span>
+          </a>
+          <a class="rail-link" data-page="etf" href="etf.html">
+            <span class="rail-icon">E</span>
+            <span>ETF分析</span>
+          </a>
+          <a class="rail-link" data-page="watchlist" href="watchlist.html">
+            <span class="rail-icon">选</span>
+            <span>自选股分析</span>
+          </a>
+        </nav>
+
+        <section class="system-card">
+          <span>模型配置</span>
+          <strong id="configLine">正在加载配置...</strong>
+        </section>
+      </aside>
+
+      <main class="page-stage">
+        <header class="hero-panel">
+          <div class="hero-copy">
+            <span class="eyebrow">Watchlist Console</span>
+            <h1>自选股分析</h1>
+            <p>维护自选股组合，读取或运行多份个股报告，并由汇总 Agent 输出组合级结论。</p>
+          </div>
+          <div class="hero-prism" aria-hidden="true">
+            <span></span>
+          </div>
+          <div class="status-module">
+            <span>任务状态</span>
+            <strong id="jobStatus">空闲</strong>
+          </div>
+        </header>
+
+        <section class="context-strip" aria-label="当前上下文">
+          <div class="context-cell">
+            <span>当前页面</span>
+            <strong id="activeMode">自选股分析</strong>
+          </div>
+          <div class="context-cell">
+            <span>标的 / 组合</span>
+            <strong id="activeSubject">-</strong>
+          </div>
+          <div class="context-cell">
+            <span>分析日期</span>
+            <strong id="activeDate">-</strong>
+          </div>
+        </section>
+
+        <section class="page-grid">
+          <aside class="command-deck">
+            <div class="deck-title">
+              <span>03</span>
+              <h2>组合控制</h2>
+            </div>
+            <form id="watchlistCreateForm" class="form-stack compact">
+              <label>
+                <span>新组合名称</span>
+                <input id="watchlistNameInput" value="默认自选" />
+              </label>
+              <button type="submit" class="ghost">创建 / 读取组合</button>
+            </form>
+
+            <label>
+              <span>当前组合</span>
+              <select id="watchlistSelect"></select>
+            </label>
+
+            <form id="watchlistAddForm" class="form-stack compact">
+              <label>
+                <span>添加 Ticker</span>
+                <input id="watchlistTickerInput" placeholder="例如 AAPL" />
+              </label>
+              <button type="submit" class="ghost">加入组合</button>
+            </form>
+
+            <div id="watchlistTickers" class="ticker-chips"></div>
+
+            <form id="watchlistRunForm" class="form-stack">
+              <label>
+                <span>日期</span>
+                <input id="watchlistDateInput" type="date" />
+              </label>
+              <label>
+                <span>资产类型</span>
+                <select id="watchlistAssetInput">
+                  <option value="stock">股票</option>
+                  <option value="crypto">加密资产</option>
+                </select>
+              </label>
+              <div class="button-row">
+                <button id="watchlistLoadBtn" class="ghost" type="button">读取报告</button>
+                <button id="watchlistRunBtn" type="submit">开始分析</button>
+              </div>
+            </form>
+
+            <section class="archive-block">
+              <div class="section-head">
+                <h2>已保存自选股报告</h2>
+                <button id="refreshWatchlistReportsBtn" class="ghost small" type="button">刷新</button>
+              </div>
+              <div id="watchlistReportsList" class="run-list"></div>
+            </section>
+          </aside>
+
+          <section class="report-stage">
+            <div id="watchlistEmpty" class="empty-state">
+              <span>Awaiting Portfolio</span>
+              <h2>创建组合并添加自选股</h2>
+              <p>运行时会调用完整个股分析流程，并由汇总 Agent 对组合内报告做组合级总结。</p>
+            </div>
+            <div id="watchlistResult"></div>
+          </section>
+        </section>
+      </main>
+    </div>
+
+    <script src="data/site-data.js"></script>
+    <script src="static/static-adapter.js"></script>
+    <script src="static/app.js"></script>
+  </body>
+</html>

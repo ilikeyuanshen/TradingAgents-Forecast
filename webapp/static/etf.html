@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>ETF分析 - TA-Forecast 工作台</title>
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body data-page="etf">
+    <div class="cosmos-bg" aria-hidden="true"></div>
+    <div class="app-shell">
+      <aside class="star-rail">
+        <a class="rail-brand" href="/" aria-label="TA-Forecast 首页">
+          <span class="brand-gem">TA</span>
+          <span>
+            <strong>TA-Forecast</strong>
+            <small>本地分析工作台</small>
+          </span>
+        </a>
+
+        <nav class="rail-nav" aria-label="分析页面">
+          <a class="rail-link" data-page="sector" href="/sector">
+            <span class="rail-icon">板</span>
+            <span>板块分析</span>
+          </a>
+          <a class="rail-link" data-page="stock" href="/stock">
+            <span class="rail-icon">股</span>
+            <span>个股分析</span>
+          </a>
+          <a class="rail-link" data-page="etf" href="/etf">
+            <span class="rail-icon">E</span>
+            <span>ETF分析</span>
+          </a>
+          <a class="rail-link" data-page="watchlist" href="/watchlist">
+            <span class="rail-icon">选</span>
+            <span>自选股分析</span>
+          </a>
+        </nav>
+
+        <section class="system-card">
+          <span>模型配置</span>
+          <strong id="configLine">正在加载配置...</strong>
+        </section>
+      </aside>
+
+      <main class="page-stage">
+        <header class="hero-panel">
+          <div class="hero-copy">
+            <span class="eyebrow">ETF Console</span>
+            <h1>ETF分析</h1>
+            <p>输入板块关键词，搜索相关 ETF，查看基金重仓股，并把龙头股加入自选股组合。</p>
+          </div>
+          <div class="hero-prism" aria-hidden="true"><span></span></div>
+          <div class="status-module">
+            <span>任务状态</span>
+            <strong id="jobStatus">空闲</strong>
+          </div>
+        </header>
+
+        <section class="context-strip" aria-label="当前上下文">
+          <div class="context-cell">
+            <span>当前页面</span>
+            <strong id="activeMode">ETF分析</strong>
+          </div>
+          <div class="context-cell">
+            <span>板块关键词</span>
+            <strong id="activeSubject">-</strong>
+          </div>
+          <div class="context-cell">
+            <span>分析日期</span>
+            <strong id="activeDate">-</strong>
+          </div>
+        </section>
+
+        <section class="page-grid">
+          <aside class="command-deck">
+            <div class="deck-title">
+              <span>04</span>
+              <h2>ETF 参数</h2>
+            </div>
+            <form id="etfForm" class="form-stack">
+              <label>
+                <span>板块关键词</span>
+                <input id="etfKeywordInput" placeholder="例如 机器人、证券、半导体" />
+              </label>
+              <label>
+                <span>日期</span>
+                <input id="etfDateInput" type="date" />
+              </label>
+              <div class="button-row">
+                <button id="etfLoadBtn" class="ghost" type="button">读取报告</button>
+                <button id="etfRunBtn" type="submit">开始 ETF 分析</button>
+              </div>
+            </form>
+
+            <section class="archive-block">
+              <div class="section-head">
+                <h2>ETF 报告库</h2>
+                <button id="refreshEtfReportsBtn" class="ghost small" type="button">刷新</button>
+              </div>
+              <div id="etfReportsList" class="run-list"></div>
+            </section>
+
+            <section class="archive-block">
+              <div class="section-head">
+                <h2>加入自选股</h2>
+              </div>
+              <label>
+                <span>选择组合</span>
+                <select id="etfWatchlistSelect"></select>
+              </label>
+              <label>
+                <span>新建组合</span>
+                <input id="etfWatchlistNameInput" placeholder="输入名称后会自动新建" />
+              </label>
+              <p class="message">点击重仓股旁的“加入自选”会写入所选组合；填写新名称时会先创建组合。</p>
+            </section>
+          </aside>
+
+          <section class="report-stage">
+            <div id="etfEmpty" class="empty-state">
+              <span>Awaiting ETF Report</span>
+              <h2>输入板块后运行 ETF 分析</h2>
+              <p>结果会展示相关 ETF、重仓股和龙头候选，便于继续进入个股或自选股分析。</p>
+            </div>
+            <div id="etfResult"></div>
+          </section>
+        </section>
+      </main>
+    </div>
+
+    <script src="/static/app.js"></script>
+  </body>
+</html>

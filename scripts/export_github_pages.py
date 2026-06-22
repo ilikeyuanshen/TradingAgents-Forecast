@@ -31,6 +31,7 @@ from webapp.server import (
     _normalize_state,
     _sanitize_config,
 )
+from webapp import sector_service
 
 
 DOCS_DIR = ROOT / "docs"
@@ -114,7 +115,7 @@ STATIC_ADAPTER = r'''(() => {
     const path = apiPath || apiPathFrom(url);
     const method = String(options.method || "GET").toUpperCase();
 
-    if (method === "POST" && ["/api/analyze", "/api/sector/analyze", "/api/watchlist/analyze"].includes(path)) {
+    if (method === "POST" && ["/api/analyze", "/api/sector/analyze", "/api/etf/analyze", "/api/watchlist/analyze"].includes(path)) {
       return jsonResponse({ error: "静态报告站不能运行分析；请在本地或后台生成报告后重新导出。" }, 403);
     }
 
@@ -163,12 +164,28 @@ STATIC_ADAPTER = r'''(() => {
       return jsonResponse({ entries: entries.slice(0, limit) });
     }
     if (path === "/api/sector/reports") {
-      return jsonResponse({ reports: data.sectorReports || [] });
+      const type = parsed.searchParams.get("type");
+      let reports = data.sectorReports || [];
+      if (type) reports = reports.filter((report) => report.type === type);
+      return jsonResponse({ reports });
     }
     if (path === "/api/sector/report") {
       const date = parsed.searchParams.get("date") || data.sectorReports?.[0]?.date;
-      const report = date ? data.sectorReportDetails?.[date] : null;
+      const type = parsed.searchParams.get("type") || data.sectorReports?.[0]?.type || "market";
+      const report = date ? data.sectorReportDetails?.[`${type}|${date}`] : null;
       return report ? jsonResponse({ report }) : jsonResponse({ error: "没有找到对应板块报告" }, 404);
+    }
+    if (path === "/api/etf/reports") {
+      const keyword = String(parsed.searchParams.get("keyword") || "");
+      let reports = data.etfReports || [];
+      if (keyword) reports = reports.filter((report) => String(report.keyword || "") === keyword);
+      return jsonResponse({ reports });
+    }
+    if (path === "/api/etf/report") {
+      const keyword = parsed.searchParams.get("keyword") || data.etfReports?.[0]?.keyword || "";
+      const date = parsed.searchParams.get("date") || data.etfReports?.find((report) => report.keyword === keyword)?.date;
+      const report = keyword && date ? data.etfReportDetails?.[`${keyword}|${date}`] : null;
+      return report ? jsonResponse({ report }) : jsonResponse({ error: "没有找到对应 ETF 报告" }, 404);
     }
     if (path === "/api/watchlists") {
       return jsonResponse({ watchlists: readLocalWatchlists(data) });
@@ -199,7 +216,8 @@ STATIC_ADAPTER = r'''(() => {
   };
 
   window.addEventListener("DOMContentLoaded", () => {
-    for (const selector of ["#sectorRunBtn", "#runBtn", "#watchlistRunBtn"]) {
+    document.body.dataset.staticSite = "true";
+    for (const selector of ["#sectorRunBtn", "#runBtn", "#etfRunBtn", "#watchlistRunBtn"]) {
       const button = document.querySelector(selector);
       if (!button) continue;
       button.disabled = true;
@@ -210,25 +228,37 @@ STATIC_ADAPTER = r'''(() => {
 '''
 
 
+def _static_html(text: str) -> str:
+    replacements = {
+        'href="/static/styles.css"': 'href="static/styles.css"',
+        'src="/static/app.js"': 'src="static/app.js"',
+        'href="/"': 'href="index.html"',
+        'href="/sector"': 'href="sector.html"',
+        'href="/stock"': 'href="stock.html"',
+        'href="/etf"': 'href="etf.html"',
+        'href="/watchlist"': 'href="watchlist.html"',
+    }
+    for old, new in replacements.items():
+        text = text.replace(old, new)
+    text = text.replace("<body", '<body data-static-site="true"', 1)
+    text = text.replace(
+        '<script src="static/app.js"></script>',
+        '<script src="data/site-data.js"></script>\n    '
+        '<script src="static/static-adapter.js"></script>\n    '
+        '<script src="static/app.js"></script>',
+    )
+    return text
+
+
 def _copy_frontend(data: dict) -> None:
     if DOCS_DIR.exists():
         shutil.rmtree(DOCS_DIR)
     DOCS_STATIC_DIR.mkdir(parents=True, exist_ok=True)
     DOCS_DATA_DIR.mkdir(parents=True, exist_ok=True)
 
-    index = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
-    index = index.replace('href="/static/styles.css"', 'href="static/styles.css"')
-    index = index.replace(
-        '<script src="/static/app.js"></script>',
-        '<script>\n'
-        '      window.TRADINGAGENTS_STATIC_DATA = '
-        + _json_for_script(data)
-        + ';\n'
-        '    </script>\n    '
-        '<script src="static/static-adapter.js"></script>\n    '
-        '<script src="static/app.js"></script>',
-    )
-    (DOCS_DIR / "index.html").write_text(index, encoding="utf-8")
+    for name in ("index.html", "sector.html", "stock.html", "etf.html", "watchlist.html"):
+        html = _static_html((STATIC_DIR / name).read_text(encoding="utf-8"))
+        (DOCS_DIR / name).write_text(html, encoding="utf-8")
     shutil.copy2(STATIC_DIR / "styles.css", DOCS_STATIC_DIR / "styles.css")
     shutil.copy2(STATIC_DIR / "app.js", DOCS_STATIC_DIR / "app.js")
     (DOCS_STATIC_DIR / "static-adapter.js").write_text(STATIC_ADAPTER, encoding="utf-8")
@@ -264,17 +294,49 @@ def _load_stock_reports(runs: list[dict]) -> dict[str, dict]:
     return reports
 
 
+def _public_report_rows(rows: list[dict]) -> list[dict]:
+    public = []
+    for row in rows:
+        cleaned = dict(row)
+        cleaned.pop("path", None)
+        public.append(cleaned)
+    return public
+
+
+def _public_config() -> dict:
+    config = _sanitize_config()
+    for key in ("results_dir", "memory_log_path"):
+        config.pop(key, None)
+    return config
+
+
 def _load_sector_report_details(reports: list[dict]) -> dict[str, dict]:
     details = {}
     for row in reports:
         date = str(row.get("date") or "")
+        sector_type = str(row.get("type") or "market")
         if not date:
             continue
         try:
-            details[date] = _load_sector_report(date)
+            details[f"{sector_type}|{date}"] = _load_sector_report(date, sector_type)
         except Exception as exc:  # noqa: BLE001
-            print(f"skip sector report {date}: {exc}")
+            print(f"skip sector report {sector_type} {date}: {exc}")
     return details
+
+
+def _load_etf_report_data() -> tuple[list[dict], dict[str, dict]]:
+    reports = sector_service.list_etf_reports(limit=500)
+    details: dict[str, dict] = {}
+    for row in reports:
+        keyword = str(row.get("keyword") or "")
+        date = str(row.get("date") or "")
+        if not keyword or not date:
+            continue
+        try:
+            details[f"{keyword}|{date}"] = sector_service.load_etf_report(keyword=keyword, date=date)
+        except Exception as exc:  # noqa: BLE001
+            print(f"skip ETF report {keyword} {date}: {exc}")
+    return reports, details
 
 
 def _load_watchlist_report_data(watchlists: list[dict]) -> tuple[dict[str, list], dict[str, dict]]:
@@ -302,21 +364,27 @@ def export() -> dict:
     sector_reports = _list_sector_reports(limit=500)
     watchlists = _list_watchlists()
     watchlist_reports, watchlist_report_details = _load_watchlist_report_data(watchlists)
+    etf_reports, etf_report_details = _load_etf_report_data()
 
     data = {
         "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "config": {
-            **_sanitize_config(),
+            **_public_config(),
             "static_site": True,
             "site_mode": "GitHub Pages static report site",
         },
-        "runs": runs,
+        "runs": _public_report_rows(runs),
         "reports": _load_stock_reports(runs),
         "memory": _load_memory_entries(limit=10000),
-        "sectorReports": sector_reports,
+        "sectorReports": _public_report_rows(sector_reports),
         "sectorReportDetails": _load_sector_report_details(sector_reports),
+        "etfReports": _public_report_rows(etf_reports),
+        "etfReportDetails": etf_report_details,
         "watchlists": watchlists,
-        "watchlistReports": watchlist_reports,
+        "watchlistReports": {
+            name: _public_report_rows(rows)
+            for name, rows in watchlist_reports.items()
+        },
         "watchlistReportDetails": watchlist_report_details,
     }
     _copy_frontend(data)
@@ -338,6 +406,7 @@ def main() -> None:
     print(f"Exported GitHub Pages site to: {DOCS_DIR}")
     print(f"Stock reports: {len(data['runs'])}")
     print(f"Sector reports: {len(data['sectorReports'])}")
+    print(f"ETF reports: {len(data['etfReports'])}")
     print(
         "Watchlist reports: "
         f"{sum(len(rows) for rows in data['watchlistReports'].values())}"

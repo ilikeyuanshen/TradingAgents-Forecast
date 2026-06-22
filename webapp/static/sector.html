@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>板块分析 - TA-Forecast 工作台</title>
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body data-page="sector">
+    <div class="cosmos-bg" aria-hidden="true"></div>
+    <div class="app-shell">
+      <aside class="star-rail">
+        <a class="rail-brand" href="/" aria-label="TA-Forecast 首页">
+          <span class="brand-gem">TA</span>
+          <span>
+            <strong>TA-Forecast</strong>
+            <small>本地分析工作台</small>
+          </span>
+        </a>
+
+        <nav class="rail-nav" aria-label="分析页面">
+          <a class="rail-link" data-page="sector" href="/sector">
+            <span class="rail-icon">板</span>
+            <span>板块分析</span>
+          </a>
+          <a class="rail-link" data-page="stock" href="/stock">
+            <span class="rail-icon">股</span>
+            <span>个股分析</span>
+          </a>
+          <a class="rail-link" data-page="etf" href="/etf">
+            <span class="rail-icon">E</span>
+            <span>ETF分析</span>
+          </a>
+          <a class="rail-link" data-page="watchlist" href="/watchlist">
+            <span class="rail-icon">选</span>
+            <span>自选股分析</span>
+          </a>
+        </nav>
+
+        <section class="system-card">
+          <span>模型配置</span>
+          <strong id="configLine">正在加载配置...</strong>
+        </section>
+      </aside>
+
+      <main class="page-stage">
+        <header class="hero-panel">
+          <div class="hero-copy">
+            <span class="eyebrow">Sector Console</span>
+            <h1>板块分析</h1>
+            <p>读取截至目标日期的板块 ETF 历史数据，由独立 Agent 给出潜力方向、风险与观察条件。</p>
+          </div>
+          <div class="hero-prism" aria-hidden="true">
+            <span></span>
+          </div>
+          <div class="status-module">
+            <span>任务状态</span>
+            <strong id="jobStatus">空闲</strong>
+          </div>
+        </header>
+
+        <section class="context-strip" aria-label="当前上下文">
+          <div class="context-cell">
+            <span>当前页面</span>
+            <strong id="activeMode">板块分析</strong>
+          </div>
+          <div class="context-cell">
+            <span>标的 / 组合</span>
+            <strong id="activeSubject">-</strong>
+          </div>
+          <div class="context-cell">
+            <span>分析日期</span>
+            <strong id="activeDate">-</strong>
+          </div>
+        </section>
+
+        <section class="page-grid">
+          <aside class="command-deck">
+            <div class="deck-title">
+              <span>01</span>
+              <h2>分析参数</h2>
+            </div>
+            <form id="sectorForm" class="form-stack">
+              <label>
+                <span>板块类型</span>
+                <select id="sectorTypeInput">
+                  <option value="market">交易市场板块</option>
+                  <option value="industry">行业板块</option>
+                  <option value="concept">概念板块</option>
+                </select>
+              </label>
+              <label>
+                <span>日期</span>
+                <input id="sectorDateInput" type="date" />
+              </label>
+              <label>
+                <span>回看天数</span>
+                <input id="sectorLookbackInput" type="number" min="60" max="260" step="10" value="120" />
+              </label>
+              <label>
+                <span>候选池上限</span>
+                <input id="sectorCandidateInput" type="number" min="8" max="160" step="4" value="8" />
+              </label>
+              <div class="button-row">
+                <button id="sectorLoadBtn" class="ghost" type="button">读取报告</button>
+                <button id="sectorRunBtn" type="submit">开始分析</button>
+              </div>
+            </form>
+
+            <section class="archive-block">
+              <div class="section-head">
+                <h2>已保存板块报告</h2>
+                <button id="refreshSectorReportsBtn" class="ghost small" type="button">刷新</button>
+              </div>
+              <div id="sectorReportsList" class="run-list"></div>
+            </section>
+          </aside>
+
+          <section class="report-stage">
+            <div id="sectorEmpty" class="empty-state">
+              <span>Awaiting Report</span>
+              <h2>选择日期后运行板块分析</h2>
+              <p>这里会展示 Agent 报告和板块数据快照，所有结果只基于指定日期之前的数据。</p>
+            </div>
+            <div id="sectorResult"></div>
+          </section>
+        </section>
+      </main>
+    </div>
+
+    <script src="/static/app.js"></script>
+  </body>
+</html>

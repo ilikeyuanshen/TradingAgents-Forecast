@@ -65,12 +65,36 @@ def _is_forward_looking(market: dict, now: datetime) -> bool:
     )
 
 
-def get_prediction_markets(topic: str, limit: int | None = None) -> str:
+def _historical_live_warning(curr_date: str | None) -> str | None:
+    """Return a look-ahead warning when live market odds would taint a backtest."""
+    if not curr_date or not isinstance(curr_date, str):
+        return None
+    try:
+        analysis_date = datetime.strptime(curr_date, "%Y-%m-%d").date()
+    except ValueError:
+        return None
+    today = datetime.now(timezone.utc).date()
+    if analysis_date >= today:
+        return None
+    return (
+        "LOOKAHEAD_BLOCKED: Polymarket prediction markets are live snapshots "
+        f"as of {today}, so they were not used for historical analysis date "
+        f"{curr_date}. Use contemporaneous news and macro indicators instead."
+    )
+
+
+def get_prediction_markets(
+    topic: str,
+    curr_date: str | None = None,
+    limit: int | None = None,
+) -> str:
     """Return live prediction-market probabilities for an event topic.
 
     Args:
         topic: Event keyword(s), e.g. "Fed rate cut", "recession 2026",
             "US election", or a sector/company event.
+        curr_date: Analysis date. Historical dates block live prediction-market
+            snapshots to prevent look-ahead bias.
         limit: Max markets to return (ranked by traded volume); ``None`` uses
             DEFAULT_LIMIT.
 
@@ -79,6 +103,9 @@ def get_prediction_markets(topic: str, limit: int | None = None) -> str:
         each with its implied probability, traded volume, resolution date, and
         recent (1-week) move.
     """
+    if warning := _historical_live_warning(curr_date):
+        return warning
+
     if limit is None:
         limit = DEFAULT_LIMIT
 

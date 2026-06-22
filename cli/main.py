@@ -74,6 +74,7 @@ class MessageBuffer:
         "social": "Sentiment Analyst",
         "news": "News Analyst",
         "fundamentals": "Fundamentals Analyst",
+        "reflection": "Reflection Analyst",
     }
 
     # Report section mapping: section -> (analyst_key for filtering, finalizing_agent)
@@ -84,6 +85,7 @@ class MessageBuffer:
         "sentiment_report": ("social", "Sentiment Analyst"),
         "news_report": ("news", "News Analyst"),
         "fundamentals_report": ("fundamentals", "Fundamentals Analyst"),
+        "reflection_report": ("reflection", "Reflection Analyst"),
         "investment_plan": (None, "Research Manager"),
         "trader_investment_plan": (None, "Trader"),
         "final_trade_decision": (None, "Portfolio Manager"),
@@ -192,6 +194,7 @@ class MessageBuffer:
                 "sentiment_report": "Social Sentiment",
                 "news_report": "News Analysis",
                 "fundamentals_report": "Fundamentals Analysis",
+                "reflection_report": "Reflection Error Report",
                 "investment_plan": "Research Team Decision",
                 "trader_investment_plan": "Trading Team Plan",
                 "final_trade_decision": "Portfolio Management Decision",
@@ -207,7 +210,13 @@ class MessageBuffer:
         report_parts = []
 
         # Analyst Team Reports - use .get() to handle missing sections
-        analyst_sections = ["market_report", "sentiment_report", "news_report", "fundamentals_report"]
+        analyst_sections = [
+            "market_report",
+            "sentiment_report",
+            "news_report",
+            "fundamentals_report",
+            "reflection_report",
+        ]
         if any(self.report_sections.get(section) for section in analyst_sections):
             report_parts.append("## Analyst Team Reports")
             if self.report_sections.get("market_report"):
@@ -225,6 +234,10 @@ class MessageBuffer:
             if self.report_sections.get("fundamentals_report"):
                 report_parts.append(
                     f"### Fundamentals Analysis\n{self.report_sections['fundamentals_report']}"
+                )
+            if self.report_sections.get("reflection_report"):
+                report_parts.append(
+                    f"### Reflection Error Report\n{self.report_sections['reflection_report']}"
                 )
 
         # Research Team Reports
@@ -747,6 +760,10 @@ def save_report_to_disk(final_state, ticker: str, save_path: Path):
         analysts_dir.mkdir(exist_ok=True)
         (analysts_dir / "fundamentals.md").write_text(final_state["fundamentals_report"], encoding="utf-8")
         analyst_parts.append(("Fundamentals Analyst", final_state["fundamentals_report"]))
+    if final_state.get("reflection_report"):
+        analysts_dir.mkdir(exist_ok=True)
+        (analysts_dir / "reflection.md").write_text(final_state["reflection_report"], encoding="utf-8")
+        analyst_parts.append(("Reflection Analyst", final_state["reflection_report"]))
     if analyst_parts:
         content = "\n\n".join(f"### {name}\n{text}" for name, text in analyst_parts)
         sections.append(f"## I. Analyst Team Reports\n\n{content}")
@@ -828,6 +845,8 @@ def display_complete_report(final_state):
         analysts.append(("News Analyst", final_state["news_report"]))
     if final_state.get("fundamentals_report"):
         analysts.append(("Fundamentals Analyst", final_state["fundamentals_report"]))
+    if final_state.get("reflection_report"):
+        analysts.append(("Reflection Analyst", final_state["reflection_report"]))
     if analysts:
         console.print(Panel("[bold]I. Analyst Team Reports[/bold]", border_style="cyan"))
         for title, content in analysts:
@@ -882,18 +901,20 @@ def update_research_team_status(status):
 
 
 # Ordered list of analysts for status transitions
-ANALYST_ORDER = ["market", "social", "news", "fundamentals"]
+ANALYST_ORDER = ["market", "social", "news", "fundamentals", "reflection"]
 ANALYST_AGENT_NAMES = {
     "market": "Market Analyst",
     "social": "Sentiment Analyst",
     "news": "News Analyst",
     "fundamentals": "Fundamentals Analyst",
+    "reflection": "Reflection Analyst",
 }
 ANALYST_REPORT_MAP = {
     "market": "market_report",
     "social": "sentiment_report",
     "news": "news_report",
     "fundamentals": "fundamentals_report",
+    "reflection": "reflection_report",
 }
 
 
@@ -1151,10 +1172,29 @@ def run_analysis(checkpoint: bool = False):
         instrument_context = graph.resolve_instrument_context(
             selections["ticker"], selections["asset_type"]
         )
+        graph._resolve_pending_entries(selections["ticker"])
+        if "reflection" in selected_analyst_keys:
+            graph._ensure_reflection_preprocess_history(
+                selections["ticker"],
+                selections["analysis_date"],
+                asset_type=selections["asset_type"],
+            )
+        past_context = graph.memory_log.get_past_context(selections["ticker"])
+        actual_close = graph._fetch_actual_close(
+            selections["ticker"],
+            selections["analysis_date"],
+        )
+        past_prediction_context = graph.memory_log.get_prediction_reflection_context(
+            selections["ticker"],
+            selections["analysis_date"],
+            actual_close=actual_close,
+        )
         init_agent_state = graph.propagator.create_initial_state(
             selections["ticker"],
             selections["analysis_date"],
             asset_type=selections["asset_type"],
+            past_context=past_context,
+            past_prediction_context=past_prediction_context,
             instrument_context=instrument_context,
         )
         # Pass callbacks to graph config for tool execution tracking
@@ -1270,6 +1310,24 @@ def run_analysis(checkpoint: bool = False):
         final_state = {}
         for chunk in trace:
             final_state.update(chunk)
+
+        final_state.setdefault("company_of_interest", selections["ticker"])
+        final_state.setdefault("trade_date", selections["analysis_date"])
+        final_state.setdefault("market_report", "")
+        final_state.setdefault("sentiment_report", "")
+        final_state.setdefault("news_report", "")
+        final_state.setdefault("fundamentals_report", "")
+        final_state.setdefault("reflection_report", "")
+
+        graph.ticker = selections["ticker"]
+        graph.curr_state = final_state
+        graph._log_state(selections["analysis_date"], final_state)
+        graph.memory_log.store_decision(
+            ticker=selections["ticker"],
+            trade_date=selections["analysis_date"],
+            final_trade_decision=final_state["final_trade_decision"],
+            final_state=final_state,
+        )
 
         # Update all agent statuses to completed
         for agent in message_buffer.agent_status:

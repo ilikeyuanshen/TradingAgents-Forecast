@@ -1,0 +1,152 @@
+﻿<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>个股分析 - TA-Forecast 工作台</title>
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body data-page="stock">
+    <div class="cosmos-bg" aria-hidden="true"></div>
+    <div class="app-shell">
+      <aside class="star-rail">
+        <a class="rail-brand" href="/" aria-label="TA-Forecast 首页">
+          <span class="brand-gem">TA</span>
+          <span>
+            <strong>TA-Forecast</strong>
+            <small>本地分析工作台</small>
+          </span>
+        </a>
+
+        <nav class="rail-nav" aria-label="分析页面">
+          <a class="rail-link" data-page="sector" href="/sector">
+            <span class="rail-icon">板</span>
+            <span>板块分析</span>
+          </a>
+          <a class="rail-link" data-page="stock" href="/stock">
+            <span class="rail-icon">股</span>
+            <span>个股分析</span>
+          </a>
+          <a class="rail-link" data-page="etf" href="/etf">
+            <span class="rail-icon">E</span>
+            <span>ETF分析</span>
+          </a>
+          <a class="rail-link" data-page="watchlist" href="/watchlist">
+            <span class="rail-icon">选</span>
+            <span>自选股分析</span>
+          </a>
+        </nav>
+
+        <section class="system-card">
+          <span>模型配置</span>
+          <strong id="configLine">正在加载配置...</strong>
+        </section>
+      </aside>
+
+      <main class="page-stage">
+        <header class="hero-panel">
+          <div class="hero-copy">
+            <span class="eyebrow">Stock Console</span>
+            <h1>个股分析</h1>
+            <p>围绕单一标的运行分析师、辩论团、风险员和最终决策员，输出交易建议与未来价格区间。</p>
+          </div>
+          <div class="hero-prism" aria-hidden="true">
+            <span></span>
+          </div>
+          <div class="status-module">
+            <span>任务状态</span>
+            <strong id="jobStatus">空闲</strong>
+          </div>
+        </header>
+
+        <section class="context-strip" aria-label="当前上下文">
+          <div class="context-cell">
+            <span>当前页面</span>
+            <strong id="activeMode">个股分析</strong>
+          </div>
+          <div class="context-cell">
+            <span>标的 / 组合</span>
+            <strong id="activeSubject">-</strong>
+          </div>
+          <div class="context-cell">
+            <span>分析日期</span>
+            <strong id="activeDate">-</strong>
+          </div>
+        </section>
+
+        <section class="page-grid">
+          <aside class="command-deck">
+            <form id="stockForm" class="form-stack">
+              <div class="deck-title">
+                <span>02</span>
+                <h2>个股输入</h2>
+              </div>
+              <label>
+                <span>Ticker</span>
+                <input id="tickerInput" name="ticker" autocomplete="off" value="NVDA" />
+              </label>
+              <label>
+                <span>日期</span>
+                <input id="dateInput" name="date" type="date" />
+              </label>
+              <label>
+                <span>资产类型</span>
+                <select id="assetInput" name="asset_type">
+                  <option value="stock">股票</option>
+                  <option value="crypto">加密资产</option>
+                </select>
+              </label>
+              <div class="button-row">
+                <button type="button" id="loadBtn" class="ghost">读取报告</button>
+                <button type="submit" id="runBtn">开始分析</button>
+              </div>
+            </form>
+
+            <section class="archive-block">
+              <div class="section-head">
+                <h2>已保存报告</h2>
+                <button id="refreshRunsBtn" class="ghost small" type="button">刷新</button>
+              </div>
+              <div id="runsList" class="run-list"></div>
+            </section>
+
+            <section class="archive-block">
+              <div class="section-head">
+                <h2>记忆日志</h2>
+                <div class="side-actions">
+                  <button id="restoreMemoryBtn" class="ghost small" type="button">恢复</button>
+                  <button id="refreshMemoryBtn" class="ghost small" type="button">刷新</button>
+                </div>
+              </div>
+              <div id="memoryList" class="memory-list"></div>
+            </section>
+          </aside>
+
+          <section class="report-stage">
+            <nav class="tabs" aria-label="个股报告视图">
+              <button class="tab active" data-tab="overview" type="button">总览</button>
+              <button class="tab" data-tab="analysts" type="button">五个分析师</button>
+              <button class="tab" data-tab="debate" type="button">辩论与风险</button>
+              <button class="tab" data-tab="decision" type="button">最终决策</button>
+              <button class="tab" data-tab="memory" type="button">预测与反思</button>
+            </nav>
+
+            <div id="emptyState" class="empty-state">
+              <span>Awaiting Report</span>
+              <h2>选择或运行一份个股报告</h2>
+              <p>打开页面会自动读取最新有效报告；也可以输入 Ticker 和日期读取指定报告。</p>
+            </div>
+
+            <section id="overview" class="tab-panel active"></section>
+            <section id="analysts" class="tab-panel"></section>
+            <section id="debate" class="tab-panel"></section>
+            <section id="decision" class="tab-panel"></section>
+            <section id="memory" class="tab-panel"></section>
+          </section>
+        </section>
+      </main>
+    </div>
+
+    <script src="/static/app.js"></script>
+  </body>
+</html>

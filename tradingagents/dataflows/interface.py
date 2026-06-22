@@ -11,6 +11,16 @@ from .alpha_vantage import (
     get_news as get_alpha_vantage_news,
     get_stock as get_alpha_vantage_stock,
 )
+from .akshare import (
+    get_balance_sheet as get_akshare_balance_sheet,
+    get_cashflow as get_akshare_cashflow,
+    get_fundamentals as get_akshare_fundamentals,
+    get_income_statement as get_akshare_income_statement,
+    get_indicator as get_akshare_indicator,
+    get_news as get_akshare_news,
+    get_stock as get_akshare_stock,
+    is_a_share_symbol,
+)
 from .config import get_config
 from .errors import (
     NoMarketDataError,
@@ -79,6 +89,7 @@ TOOLS_CATEGORIES = {
 
 VENDOR_LIST = [
     "yfinance",
+    "akshare",
     "fred",
     "polymarket",
     "alpha_vantage",
@@ -88,33 +99,40 @@ VENDOR_LIST = [
 VENDOR_METHODS = {
     # core_stock_apis
     "get_stock_data": {
+        "akshare": get_akshare_stock,
         "alpha_vantage": get_alpha_vantage_stock,
         "yfinance": get_YFin_data_online,
     },
     # technical_indicators
     "get_indicators": {
+        "akshare": get_akshare_indicator,
         "alpha_vantage": get_alpha_vantage_indicator,
         "yfinance": get_stock_stats_indicators_window,
     },
     # fundamental_data
     "get_fundamentals": {
+        "akshare": get_akshare_fundamentals,
         "alpha_vantage": get_alpha_vantage_fundamentals,
         "yfinance": get_yfinance_fundamentals,
     },
     "get_balance_sheet": {
+        "akshare": get_akshare_balance_sheet,
         "alpha_vantage": get_alpha_vantage_balance_sheet,
         "yfinance": get_yfinance_balance_sheet,
     },
     "get_cashflow": {
+        "akshare": get_akshare_cashflow,
         "alpha_vantage": get_alpha_vantage_cashflow,
         "yfinance": get_yfinance_cashflow,
     },
     "get_income_statement": {
+        "akshare": get_akshare_income_statement,
         "alpha_vantage": get_alpha_vantage_income_statement,
         "yfinance": get_yfinance_income_statement,
     },
     # news_data
     "get_news": {
+        "akshare": get_akshare_news,
         "alpha_vantage": get_alpha_vantage_news,
         "yfinance": get_news_yfinance,
     },
@@ -135,6 +153,17 @@ VENDOR_METHODS = {
         "polymarket": get_polymarket_prediction_markets,
     },
 }
+
+A_SHARE_AKSHARE_ONLY_METHODS = {
+    "get_stock_data",
+    "get_indicators",
+    "get_fundamentals",
+    "get_balance_sheet",
+    "get_cashflow",
+    "get_income_statement",
+    "get_news",
+}
+
 
 def get_category_for_method(method: str) -> str:
     """Get the category that contains the specified method."""
@@ -184,6 +213,15 @@ def route_to_vendor(method: str, *args, **kwargs):
             )
     else:
         vendor_chain = all_available_vendors
+
+    first_arg = args[0] if args else kwargs.get("ticker") or kwargs.get("symbol") or kwargs.get("query")
+    if (
+        method in A_SHARE_AKSHARE_ONLY_METHODS
+        and first_arg
+        and is_a_share_symbol(str(first_arg))
+        and "akshare" in VENDOR_METHODS[method]
+    ):
+        vendor_chain = ["akshare"]
 
     last_no_data: NoMarketDataError | None = None
     first_error: Exception | None = None

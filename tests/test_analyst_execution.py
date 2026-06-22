@@ -45,6 +45,15 @@ class AnalystExecutionPlanTests(unittest.TestCase):
         self.assertEqual(spec.agent_node, "Sentiment Analyst")
         self.assertEqual(spec.report_key, "sentiment_report")
 
+    def test_reflection_analyst_has_no_tool_node(self):
+        plan = build_analyst_execution_plan(["reflection"])
+        spec = plan.specs[0]
+
+        self.assertEqual(spec.agent_node, "Reflection Analyst")
+        self.assertEqual(spec.clear_node, "Msg Clear Reflection")
+        self.assertIsNone(spec.tool_node)
+        self.assertEqual(spec.report_key, "reflection_report")
+
 
 class AnalystWallTimeTrackerTests(unittest.TestCase):
     def test_records_wall_time_when_analyst_completes(self):

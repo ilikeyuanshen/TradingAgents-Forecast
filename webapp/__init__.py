@@ -1,1 +1,1 @@
-"""Local project visualisation dashboard for TradingAgents."""
+"""Local TA-Forecast visualisation dashboard."""

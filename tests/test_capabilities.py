@@ -30,6 +30,16 @@ class TestExactIdMatches:
         assert caps.supports_tool_choice is False
         assert caps.requires_reasoning_content_roundtrip is True
 
+    def test_kimi_k2_7_code_rejects_tool_choice(self):
+        caps = get_capabilities("kimi-k2.7-code")
+        assert caps.supports_tool_choice is False
+        assert caps.requires_reasoning_content_roundtrip is True
+
+    def test_kimi_k2_7_code_highspeed_rejects_tool_choice(self):
+        caps = get_capabilities("kimi-k2.7-code-highspeed")
+        assert caps.supports_tool_choice is False
+        assert caps.requires_reasoning_content_roundtrip is True
+
 
 @pytest.mark.unit
 class TestPatternMatches:
@@ -51,6 +61,11 @@ class TestPatternMatches:
     def test_minimax_m3_inherits_thinking_quirks(self):
         caps = get_capabilities("MiniMax-M3")
         assert caps.supports_tool_choice is False
+
+    def test_future_kimi_k2_variant_inherits_thinking_quirks(self):
+        caps = get_capabilities("kimi-k2.8-code")
+        assert caps.supports_tool_choice is False
+        assert caps.requires_reasoning_content_roundtrip is True
 
     def test_future_minimax_m4_highspeed_inherits_thinking_quirks(self):
         caps = get_capabilities("MiniMax-M4-highspeed")

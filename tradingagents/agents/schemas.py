@@ -21,7 +21,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 # ---------------------------------------------------------------------------
 # Shared rating types
@@ -167,6 +167,40 @@ def render_trader_proposal(proposal: TraderProposal) -> str:
 # ---------------------------------------------------------------------------
 
 
+class PriceForecast(BaseModel):
+    """One future daily price-range forecast produced by the Portfolio Manager."""
+
+    target_date: str = Field(
+        description="Forecast target date in YYYY-MM-DD format.",
+    )
+    price_low: float = Field(
+        description=(
+            "Required numeric lower bound of the expected price range in the "
+            "instrument's quote currency. Never output null, blank, N/A, or text; "
+            "if confidence is low, widen the numeric range instead."
+        ),
+    )
+    price_high: float = Field(
+        description=(
+            "Required numeric upper bound of the expected price range in the "
+            "instrument's quote currency. Never output null, blank, N/A, or text; "
+            "if confidence is low, widen the numeric range instead."
+        ),
+    )
+    confidence: Literal["low", "medium", "high"] = Field(
+        description="Confidence in this daily forecast: low, medium, or high.",
+    )
+    rationale: str = Field(
+        description="Short rationale for the daily forecast range.",
+    )
+
+    @model_validator(mode="after")
+    def price_range_is_ordered(self) -> "PriceForecast":
+        if self.price_high < self.price_low:
+            raise ValueError("price_high must be greater than or equal to price_low")
+        return self
+
+
 class PortfolioDecision(BaseModel):
     """Structured output produced by the Portfolio Manager.
 
@@ -203,6 +237,17 @@ class PortfolioDecision(BaseModel):
         default=None,
         description="Optional recommended holding period, e.g. '3-6 months'.",
     )
+    price_forecasts: list[PriceForecast] = Field(
+        default_factory=list,
+        description=(
+            "Daily future price forecasts for the next several sessions. Include "
+            "at least five rows when enough evidence exists so future Reflection "
+            "Analysts can audit forecasts across the next five trading days. "
+            "Each row must give a target date, concrete numeric low/high price "
+            "range, confidence, and a concise rationale. Low/high values are "
+            "required and must never be blank or null."
+        ),
+    )
 
 
 def render_pm_decision(decision: PortfolioDecision) -> str:
@@ -224,6 +269,20 @@ def render_pm_decision(decision: PortfolioDecision) -> str:
         parts.extend(["", f"**Price Target**: {decision.price_target}"])
     if decision.time_horizon:
         parts.extend(["", f"**Time Horizon**: {decision.time_horizon}"])
+    if decision.price_forecasts:
+        parts.extend([
+            "",
+            "**Price Forecasts**:",
+            "",
+            "| Target Date | Low | High | Confidence | Rationale |",
+            "|---|---:|---:|---|---|",
+        ])
+        for forecast in decision.price_forecasts:
+            rationale = forecast.rationale.replace("\n", " ").replace("|", "/").strip()
+            parts.append(
+                f"| {forecast.target_date} | {forecast.price_low} | {forecast.price_high} | "
+                f"{forecast.confidence} | {rationale} |"
+            )
     return "\n".join(parts)
 
 

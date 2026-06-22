@@ -4,9 +4,10 @@ from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import pytest
+from pydantic import ValidationError
 
 from tradingagents.agents.managers.portfolio_manager import create_portfolio_manager
-from tradingagents.agents.schemas import PortfolioDecision, PortfolioRating
+from tradingagents.agents.schemas import PortfolioDecision, PortfolioRating, PriceForecast
 from tradingagents.agents.utils.memory import TradingMemoryLog
 from tradingagents.graph.propagation import Propagator
 from tradingagents.graph.reflection import Reflector
@@ -63,7 +64,9 @@ def _make_pm_state(past_context=""):
     """Minimal AgentState dict for portfolio_manager_node."""
     return {
         "company_of_interest": "NVDA",
+        "trade_date": "2026-01-10",
         "past_context": past_context,
+        "past_prediction_context": "",
         "risk_debate_state": {
             "history": "Risk debate history.",
             "aggressive_history": "",
@@ -79,6 +82,7 @@ def _make_pm_state(past_context=""):
         "sentiment_report": "Sentiment report.",
         "news_report": "News report.",
         "fundamentals_report": "Fundamentals report.",
+        "reflection_report": "Reflection report.",
         "investment_plan": "Research plan.",
         "trader_investment_plan": "Trader plan.",
     }
@@ -93,6 +97,16 @@ def _structured_pm_llm(captured: dict, decision: PortfolioDecision | None = None
             rating=PortfolioRating.HOLD,
             executive_summary="Hold the position; await catalyst.",
             investment_thesis="Balanced view; neither side carried the debate.",
+            price_forecasts=[
+                PriceForecast(
+                    target_date=f"2026-01-{day:02d}",
+                    price_low=100.0 + day,
+                    price_high=102.0 + day,
+                    confidence="medium",
+                    rationale="Default test forecast.",
+                )
+                for day in range(11, 16)
+            ],
         )
     structured = MagicMock()
     structured.invoke.side_effect = lambda prompt: (
@@ -229,6 +243,97 @@ class TestTradingMemoryLogCore:
         log = make_log(tmp_path)
         log.store_decision("NVDA", "2026-01-10", DECISION_BUY)
         assert log.load_entries()[0]["decision"] == DECISION_BUY.strip()
+
+    def test_price_forecasts_are_stored_and_parsed(self, tmp_path):
+        decision = (
+            "**Rating**: Buy\n\n"
+            "**Executive Summary**: Build exposure.\n\n"
+            "**Investment Thesis**: Momentum supports upside.\n\n"
+            "**Price Forecasts**:\n\n"
+            "| Target Date | Low | High | Confidence | Rationale |\n"
+            "|---|---:|---:|---|---|\n"
+            "| 2026-01-11 | 100.0 | 105.0 | high | Breakout follow-through. |\n"
+        )
+        log = make_log(tmp_path)
+        log.store_decision("NVDA", "2026-01-10", decision)
+
+        entry = log.load_entries()[0]
+        assert entry["price_forecasts"] == [
+            {
+                "target_date": "2026-01-11",
+                "low": 100.0,
+                "high": 105.0,
+                "confidence": "high",
+                "rationale": "Breakout follow-through.",
+            }
+        ]
+
+    def test_prediction_reflection_context_expands_large_miss(self, tmp_path):
+        decision = (
+            "**Rating**: Buy\n\n"
+            "**Executive Summary**: Build exposure.\n\n"
+            "**Investment Thesis**: Momentum supports upside.\n\n"
+            "**Price Forecasts**:\n\n"
+            "| Target Date | Low | High | Confidence | Rationale |\n"
+            "|---|---:|---:|---|---|\n"
+            "| 2026-01-11 | 100.0 | 105.0 | high | Breakout follow-through. |\n"
+        )
+        final_state = {
+            "market_report": "Market assumed trend continuation.",
+            "sentiment_report": "Sentiment report.",
+            "news_report": "News report.",
+            "fundamentals_report": "Fundamentals report.",
+            "reflection_report": "No prior audit.",
+            "investment_debate_state": {"history": "Bull leaned heavily on momentum."},
+            "investment_plan": "Research plan.",
+            "trader_investment_plan": "Trader plan.",
+            "risk_debate_state": {"history": "Risk debate accepted wide upside."},
+            "final_trade_decision": decision,
+        }
+        log = make_log(tmp_path)
+        log.store_decision("NVDA", "2026-01-10", decision, final_state=final_state)
+
+        ctx = log.get_prediction_reflection_context(
+            "NVDA",
+            "2026-01-11",
+            actual_close=(90.0, "2026-01-11"),
+        )
+
+        assert "miss 11.11%" in ctx
+        assert "Large-bias prior cases" in ctx
+        assert "Market assumed trend continuation." in ctx
+        assert "Risk debate accepted wide upside." in ctx
+
+    def test_has_price_forecast_for_target(self, tmp_path):
+        decision = (
+            "**Rating**: Hold\n\n"
+            "**Executive Summary**: Wait.\n\n"
+            "**Investment Thesis**: Balanced.\n\n"
+            "**Price Forecasts**:\n\n"
+            "| Target Date | Low | High | Confidence | Rationale |\n"
+            "|---|---:|---:|---|---|\n"
+            "| 2026-01-11 | 100.0 | 105.0 | medium | Range-bound. |\n"
+        )
+        log = make_log(tmp_path)
+        log.store_decision("NVDA", "2026-01-10", decision)
+
+        assert log.has_price_forecast_for_target("NVDA", "2026-01-11") is True
+        assert log.has_price_forecast_for_target("NVDA", "2026-01-12") is False
+
+    def test_blank_price_forecast_does_not_count_as_usable_history(self, tmp_path):
+        decision = (
+            "**Rating**: Hold\n\n"
+            "**Executive Summary**: Wait.\n\n"
+            "**Investment Thesis**: Balanced.\n\n"
+            "**Price Forecasts**:\n\n"
+            "| Target Date | Low | High | Confidence | Rationale |\n"
+            "|---|---:|---:|---|---|\n"
+            "| 2026-01-11 |  |  | medium | Range-bound. |\n"
+        )
+        log = make_log(tmp_path)
+        log.store_decision("NVDA", "2026-01-10", decision)
+
+        assert log.has_price_forecast_for_target("NVDA", "2026-01-11") is False
 
     # get_pending_entries
 
@@ -685,6 +790,16 @@ class TestPortfolioManagerInjection:
         state = propagator.create_initial_state("NVDA", "2026-01-10")
         assert state["past_context"] == ""
 
+    def test_prediction_reflection_context_in_initial_state(self):
+        propagator = Propagator()
+        state = propagator.create_initial_state(
+            "NVDA",
+            "2026-01-10",
+            past_prediction_context="forecast audit",
+        )
+        assert state["past_prediction_context"] == "forecast audit"
+        assert state["reflection_report"] == ""
+
     # PM prompt
 
     def test_pm_prompt_includes_past_context(self):
@@ -696,6 +811,14 @@ class TestPortfolioManagerInjection:
         assert "Lessons from prior decisions and outcomes" in captured["prompt"]
         assert "Great call." in captured["prompt"]
 
+    def test_pm_prompt_includes_market_report_as_price_source(self):
+        captured = {}
+        llm = _structured_pm_llm(captured)
+        pm_node = create_portfolio_manager(llm)
+        pm_node(_make_pm_state())
+        assert "Market Analyst Report (source for exact recent price levels)" in captured["prompt"]
+        assert "Market report." in captured["prompt"]
+
     def test_pm_no_past_context_no_section(self):
         """PM prompt omits the lessons section entirely when past_context is empty."""
         captured = {}
@@ -704,6 +827,80 @@ class TestPortfolioManagerInjection:
         state = _make_pm_state(past_context="")
         pm_node(state)
         assert "Lessons from prior decisions" not in captured["prompt"]
+
+    def test_price_forecast_requires_numeric_bounds(self):
+        """Future reflection needs concrete ranges, so Low/High cannot be blank."""
+        with pytest.raises(ValidationError):
+            PriceForecast(
+                target_date="2026-01-11",
+                confidence="low",
+                rationale="Uncertain setup.",
+            )
+        with pytest.raises(ValidationError):
+            PriceForecast(
+                target_date="2026-01-11",
+                price_low=None,
+                price_high=105.0,
+                confidence="low",
+                rationale="Uncertain setup.",
+            )
+        with pytest.raises(ValidationError):
+            PriceForecast(
+                target_date="2026-01-11",
+                price_low=106.0,
+                price_high=105.0,
+                confidence="low",
+                rationale="Inverted range.",
+            )
+
+    def test_pm_prompt_requires_numeric_forecast_bounds(self):
+        captured = {}
+        llm = _structured_pm_llm(captured)
+        pm_node = create_portfolio_manager(llm)
+        pm_node(_make_pm_state())
+        assert "The Low and High values are required" in captured["prompt"]
+        assert "The Low and High columns must contain numbers on every row" in captured["prompt"]
+
+    def test_pm_reasks_final_decision_maker_when_forecast_bounds_blank(self):
+        blank_response = (
+            "**Rating**: Hold\n\n"
+            "**Executive Summary**: Wait.\n\n"
+            "**Investment Thesis**: Balanced.\n\n"
+            "**Price Forecasts**:\n\n"
+            "| Target Date | Low | High | Confidence | Rationale |\n"
+            "|---|---:|---:|---|---|\n"
+            "| 2026-01-11 |  |  | medium | Range-bound. |\n"
+            "| 2026-01-12 |  |  | medium | Range-bound. |\n"
+            "| 2026-01-13 |  |  | medium | Range-bound. |\n"
+            "| 2026-01-14 |  |  | medium | Range-bound. |\n"
+            "| 2026-01-15 |  |  | medium | Range-bound. |\n"
+        )
+        revised_response = (
+            "**Rating**: Hold\n\n"
+            "**Executive Summary**: Wait.\n\n"
+            "**Investment Thesis**: Balanced.\n\n"
+            "**Price Forecasts**:\n\n"
+            "| Target Date | Low | High | Confidence | Rationale |\n"
+            "|---|---:|---:|---|---|\n"
+            "| 2026-01-11 | 100.0 | 105.0 | medium | Range-bound. |\n"
+            "| 2026-01-12 | 101.0 | 106.0 | medium | Range-bound. |\n"
+            "| 2026-01-13 | 102.0 | 107.0 | medium | Range-bound. |\n"
+            "| 2026-01-14 | 103.0 | 108.0 | medium | Range-bound. |\n"
+            "| 2026-01-15 | 104.0 | 109.0 | medium | Range-bound. |\n"
+        )
+        llm = MagicMock()
+        llm.with_structured_output.side_effect = NotImplementedError("provider unsupported")
+        llm.invoke.side_effect = [
+            MagicMock(content=blank_response),
+            MagicMock(content=revised_response),
+        ]
+        pm_node = create_portfolio_manager(llm)
+
+        result = pm_node(_make_pm_state())
+
+        assert result["final_trade_decision"] == revised_response
+        assert llm.invoke.call_count == 2
+        assert "previous Portfolio Manager output is invalid" in llm.invoke.call_args_list[1][0][0]
 
     def test_pm_returns_rendered_markdown_with_rating(self):
         """The structured PortfolioDecision is rendered to markdown that
@@ -716,6 +913,16 @@ class TestPortfolioManagerInjection:
             investment_thesis="AI capex cycle remains intact; institutional flows constructive.",
             price_target=215.0,
             time_horizon="3-6 months",
+            price_forecasts=[
+                PriceForecast(
+                    target_date=f"2026-01-{day:02d}",
+                    price_low=205.0 + day,
+                    price_high=212.0 + day,
+                    confidence="medium",
+                    rationale="Momentum remains constructive.",
+                )
+                for day in range(11, 16)
+            ],
         )
         llm = _structured_pm_llm(captured, decision)
         pm_node = create_portfolio_manager(llm)
@@ -726,12 +933,27 @@ class TestPortfolioManagerInjection:
         assert "**Investment Thesis**: AI capex cycle" in md
         assert "**Price Target**: 215.0" in md
         assert "**Time Horizon**: 3-6 months" in md
+        assert "**Price Forecasts**:" in md
+        assert "| 2026-01-11 | 216.0 | 223.0 | medium | Momentum remains constructive. |" in md
+        assert "| 2026-01-15 | 220.0 | 227.0 | medium | Momentum remains constructive. |" in md
 
     def test_pm_falls_back_to_freetext_when_structured_unavailable(self):
         """If a provider does not support with_structured_output, the agent
-        falls back to a plain invoke and returns whatever prose the model
-        produced, so the pipeline never blocks."""
-        plain_response = "**Rating**: Sell\n\nExit ahead of guidance."
+        falls back to plain invoke, but the final decision still must include
+        concrete forecast bounds."""
+        plain_response = (
+            "**Rating**: Sell\n\n"
+            "**Executive Summary**: Exit ahead of guidance.\n\n"
+            "**Investment Thesis**: Risk/reward has deteriorated.\n\n"
+            "**Price Forecasts**:\n\n"
+            "| Target Date | Low | High | Confidence | Rationale |\n"
+            "|---|---:|---:|---|---|\n"
+            "| 2026-01-11 | 98.0 | 101.0 | medium | Weak setup. |\n"
+            "| 2026-01-12 | 97.0 | 100.0 | medium | Weak setup. |\n"
+            "| 2026-01-13 | 96.0 | 99.0 | medium | Weak setup. |\n"
+            "| 2026-01-14 | 95.0 | 98.0 | medium | Weak setup. |\n"
+            "| 2026-01-15 | 94.0 | 97.0 | medium | Weak setup. |\n"
+        )
         llm = MagicMock()
         llm.with_structured_output.side_effect = NotImplementedError("provider unsupported")
         llm.invoke.return_value = MagicMock(content=plain_response)
@@ -796,6 +1018,70 @@ class TestPortfolioManagerInjection:
         assert "Correct call." in past_ctx
         assert "DECISION:" in past_ctx
         assert "REFLECTION:" in past_ctx
+
+
+class TestReflectionPreprocessing:
+
+    def test_cold_start_runs_visible_preprocessing_for_five_dates(self, tmp_path):
+        mock_graph = MagicMock()
+        mock_graph.config = {
+            "reflection_preprocess_enabled": True,
+            "reflection_preprocess_days": 5,
+        }
+        mock_graph.selected_analysts = ("market", "reflection")
+        mock_graph._reflection_preprocess_active = False
+        mock_graph.memory_log = make_log(tmp_path)
+        dates = [
+            "2026-01-05",
+            "2026-01-06",
+            "2026-01-07",
+            "2026-01-08",
+            "2026-01-09",
+        ]
+        mock_graph._get_previous_trading_dates.return_value = dates
+        mock_graph._run_graph = MagicMock()
+
+        result = TradingAgentsGraph._ensure_reflection_preprocess_history(
+            mock_graph,
+            "NVDA",
+            "2026-01-12",
+        )
+
+        assert result == dates
+        assert mock_graph._run_graph.call_count == 5
+        for call, date in zip(mock_graph._run_graph.call_args_list, dates):
+            args, kwargs = call
+            assert args[:2] == ("NVDA", date)
+            assert kwargs["allow_preprocess"] is False
+            assert "hidden" not in kwargs
+
+    def test_existing_target_forecast_skips_preprocessing(self, tmp_path):
+        decision = (
+            "**Rating**: Hold\n\n"
+            "**Executive Summary**: Wait.\n\n"
+            "**Investment Thesis**: Balanced.\n\n"
+            "**Price Forecasts**:\n\n"
+            "| Target Date | Low | High | Confidence | Rationale |\n"
+            "|---|---:|---:|---|---|\n"
+            "| 2026-01-12 | 100.0 | 105.0 | medium | Range-bound. |\n"
+        )
+        log = make_log(tmp_path)
+        log.store_decision("NVDA", "2026-01-09", decision)
+        mock_graph = MagicMock()
+        mock_graph.config = {"reflection_preprocess_enabled": True}
+        mock_graph.selected_analysts = ("reflection",)
+        mock_graph._reflection_preprocess_active = False
+        mock_graph.memory_log = log
+        mock_graph._run_graph = MagicMock()
+
+        result = TradingAgentsGraph._ensure_reflection_preprocess_history(
+            mock_graph,
+            "NVDA",
+            "2026-01-12",
+        )
+
+        assert result == []
+        mock_graph._run_graph.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

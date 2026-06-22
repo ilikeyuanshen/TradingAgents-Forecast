@@ -12,7 +12,10 @@ def get_fundamentals(
 ) -> str:
     """
     Retrieve comprehensive fundamental data for a given ticker symbol.
-    Uses the configured fundamental_data vendor.
+    Uses the configured fundamental_data vendor. AKShare is supported for
+    China A-share symbols such as 000001.SZ, 600519.SS, or bare six-digit
+    symbols; non-A-share symbols can fall back to Yahoo/Alpha Vantage if
+    configured.
     Args:
         ticker (str): Ticker symbol of the company
         curr_date (str): Current date you are trading at, yyyy-mm-dd
@@ -25,12 +28,15 @@ def get_fundamentals(
 @tool
 def get_balance_sheet(
     ticker: Annotated[str, "ticker symbol"],
+    curr_date: Annotated[str, "current date you are trading at, yyyy-mm-dd"],
     freq: Annotated[str, "reporting frequency: annual/quarterly"] = "quarterly",
-    curr_date: Annotated[str, "current date you are trading at, yyyy-mm-dd"] = None,
 ) -> str:
     """
     Retrieve balance sheet data for a given ticker symbol.
-    Uses the configured fundamental_data vendor.
+    Uses the configured fundamental_data vendor. AKShare is supported for
+    China A-share symbols such as 000001.SZ, 600519.SS, or bare six-digit
+    symbols; non-A-share symbols can fall back to Yahoo/Alpha Vantage if
+    configured.
     Args:
         ticker (str): Ticker symbol of the company
         freq (str): Reporting frequency: annual/quarterly (default quarterly)
@@ -44,12 +50,15 @@ def get_balance_sheet(
 @tool
 def get_cashflow(
     ticker: Annotated[str, "ticker symbol"],
+    curr_date: Annotated[str, "current date you are trading at, yyyy-mm-dd"],
     freq: Annotated[str, "reporting frequency: annual/quarterly"] = "quarterly",
-    curr_date: Annotated[str, "current date you are trading at, yyyy-mm-dd"] = None,
 ) -> str:
     """
     Retrieve cash flow statement data for a given ticker symbol.
-    Uses the configured fundamental_data vendor.
+    Uses the configured fundamental_data vendor. AKShare is supported for
+    China A-share symbols such as 000001.SZ, 600519.SS, or bare six-digit
+    symbols; non-A-share symbols can fall back to Yahoo/Alpha Vantage if
+    configured.
     Args:
         ticker (str): Ticker symbol of the company
         freq (str): Reporting frequency: annual/quarterly (default quarterly)
@@ -63,12 +72,15 @@ def get_cashflow(
 @tool
 def get_income_statement(
     ticker: Annotated[str, "ticker symbol"],
+    curr_date: Annotated[str, "current date you are trading at, yyyy-mm-dd"],
     freq: Annotated[str, "reporting frequency: annual/quarterly"] = "quarterly",
-    curr_date: Annotated[str, "current date you are trading at, yyyy-mm-dd"] = None,
 ) -> str:
     """
     Retrieve income statement data for a given ticker symbol.
-    Uses the configured fundamental_data vendor.
+    Uses the configured fundamental_data vendor. AKShare is supported for
+    China A-share symbols such as 000001.SZ, 600519.SS, or bare six-digit
+    symbols; non-A-share symbols can fall back to Yahoo/Alpha Vantage if
+    configured.
     Args:
         ticker (str): Ticker symbol of the company
         freq (str): Reporting frequency: annual/quarterly (default quarterly)

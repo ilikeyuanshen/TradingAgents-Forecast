@@ -71,6 +71,46 @@ class VendorRoutingTests(unittest.TestCase):
             result = interface.route_to_vendor("get_stock_data", "AAPL", "2026-01-01", "2026-01-10")
         self.assertEqual(result, "AV_DATA")
 
+    def test_a_share_forces_akshare_even_when_yfinance_configured(self):
+        set_config({"data_vendors": {"core_stock_apis": "yfinance"}})
+        akshare = mock.Mock(return_value="AKSHARE_DATA")
+        yfinance = mock.Mock(return_value="YFINANCE_DATA")
+
+        with self._route({"akshare": akshare, "yfinance": yfinance}):
+            result = interface.route_to_vendor("get_stock_data", "002050.SZ", "2026-01-01", "2026-01-10")
+
+        self.assertEqual(result, "AKSHARE_DATA")
+        akshare.assert_called_once()
+        yfinance.assert_not_called()
+
+    def test_a_share_does_not_fall_back_when_akshare_has_no_data(self):
+        set_config({"data_vendors": {"core_stock_apis": "akshare,yfinance"}})
+        akshare = mock.Mock(side_effect=_no_data)
+        yfinance = mock.Mock(return_value="YFINANCE_DATA")
+
+        with self._route({"akshare": akshare, "yfinance": yfinance}):
+            result = interface.route_to_vendor("get_stock_data", "002050.SZ", "2026-01-01", "2026-01-10")
+
+        self.assertIn("NO_DATA_AVAILABLE", result)
+        akshare.assert_called_once()
+        yfinance.assert_not_called()
+
+    def test_a_share_news_forces_akshare(self):
+        set_config({"data_vendors": {"news_data": "yfinance"}})
+        akshare = mock.Mock(return_value="AKSHARE_NEWS")
+        yfinance = mock.Mock(return_value="YFINANCE_NEWS")
+
+        with mock.patch.dict(
+            interface.VENDOR_METHODS,
+            {"get_news": {"akshare": akshare, "yfinance": yfinance}},
+            clear=False,
+        ):
+            result = interface.route_to_vendor("get_news", "002050.SZ", "2026-01-01", "2026-01-10")
+
+        self.assertEqual(result, "AKSHARE_NEWS")
+        akshare.assert_called_once()
+        yfinance.assert_not_called()
+
     def test_primary_error_is_logged_not_masked(self):
         # #989: primary errors + fallback no-data -> NO_DATA, but the failure
         # must be visible in logs (broken primary not hidden).

@@ -13,9 +13,12 @@ def get_stock_data(
 ) -> str:
     """
     Retrieve stock price data (OHLCV) for a given ticker symbol.
-    Uses the configured core_stock_apis vendor.
+    Uses the configured core_stock_apis vendor. AKShare is supported for
+    China A-share symbols such as 000001.SZ, 600519.SS, or bare six-digit
+    symbols; non-A-share symbols can fall back to Yahoo/Alpha Vantage if
+    configured.
     Args:
-        symbol (str): Ticker symbol of the company, e.g. AAPL, TSM
+        symbol (str): Ticker symbol of the company, e.g. AAPL, TSM, 000001.SZ
         start_date (str): Start date in yyyy-mm-dd format
         end_date (str): End date in yyyy-mm-dd format
     Returns:

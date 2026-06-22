@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-import yfinance as yf
+import pandas as pd
 from langgraph.prebuilt import ToolNode
 
 # Import the abstract tool methods from agent_utils
@@ -29,6 +29,8 @@ from tradingagents.agents.utils.agent_utils import (
 )
 from tradingagents.agents.utils.memory import TradingMemoryLog
 from tradingagents.dataflows.config import set_config
+from tradingagents.dataflows.market_data_validator import load_configured_ohlcv_range
+from tradingagents.dataflows.symbol_utils import normalize_symbol
 from tradingagents.dataflows.utils import safe_ticker_component
 from tradingagents.default_config import DEFAULT_CONFIG
 from tradingagents.llm_clients import create_llm_client
@@ -48,7 +50,7 @@ class TradingAgentsGraph:
 
     def __init__(
         self,
-        selected_analysts=("market", "social", "news", "fundamentals"),
+        selected_analysts=("market", "social", "news", "fundamentals", "reflection"),
         debug=False,
         config: dict[str, Any] = None,
         callbacks: list | None = None,
@@ -96,6 +98,8 @@ class TradingAgentsGraph:
         self.quick_thinking_llm = quick_client.get_llm()
 
         self.memory_log = TradingMemoryLog(self.config)
+        self.selected_analysts = tuple(selected_analysts)
+        self._reflection_preprocess_active = False
 
         # Create tool nodes
         self.tool_nodes = self._create_tool_nodes()
@@ -232,18 +236,13 @@ class TradingAgentsGraph:
         actual_holding_days)`` or ``(None, None, None)`` if price data is
         unavailable (too recent, delisted, or network error).
         """
-        from tradingagents.dataflows.symbol_utils import normalize_symbol
-
         try:
             start = datetime.strptime(trade_date, "%Y-%m-%d")
             end = start + timedelta(days=holding_days + 7)  # buffer for weekends/holidays
             end_str = end.strftime("%Y-%m-%d")
 
-            # Normalize so the realized-return lookup hits the same instrument
-            # the analysis priced (e.g. XAUUSD -> GC=F) (#984). The benchmark is
-            # already a canonical Yahoo symbol from ``_resolve_benchmark``.
-            stock = yf.Ticker(normalize_symbol(ticker)).history(start=trade_date, end=end_str)
-            bench = yf.Ticker(benchmark).history(start=trade_date, end=end_str)
+            stock = load_configured_ohlcv_range(ticker, trade_date, end_str)
+            bench = load_configured_ohlcv_range(benchmark, trade_date, end_str)
 
             if len(stock) < 2 or len(bench) < 2:
                 return None, None, None
@@ -265,6 +264,143 @@ class TradingAgentsGraph:
                 ticker, trade_date, benchmark, e,
             )
             return None, None, None
+
+    def _fetch_actual_close(self, ticker: str, trade_date: str) -> tuple[float, str] | None:
+        """Fetch the exact target-date close for forecast reflection.
+
+        This intentionally refuses current/future dates and non-trading-day
+        substitutions. The Reflection Analyst should audit only prices that
+        were genuinely realized before this run, not intraday or next-session
+        data that would leak future information into the analysis.
+        """
+        try:
+            start = datetime.strptime(str(trade_date), "%Y-%m-%d")
+            if start.date() >= datetime.now().date():
+                return None
+            target = start.strftime("%Y-%m-%d")
+            history = load_configured_ohlcv_range(
+                ticker,
+                target,
+                target,
+            )
+            if history.empty:
+                return None
+            history = history.copy()
+            history["Date"] = pd.to_datetime(history["Date"], errors="coerce")
+            target_rows = history[history["Date"].dt.strftime("%Y-%m-%d") == target]
+            if target_rows.empty:
+                return None
+            return float(target_rows["Close"].iloc[-1]), target
+        except Exception as e:
+            logger.warning(
+                "Could not fetch actual close for %s on %s: %s",
+                ticker, trade_date, e,
+            )
+            return None
+
+    def _get_previous_trading_dates(
+        self,
+        ticker: str,
+        trade_date: str,
+        count: int,
+        asset_type: str = "stock",
+    ) -> list[str]:
+        """Return previous trading dates before ``trade_date``.
+
+        For stocks, prefer the configured vendor's actual calendar. If it is
+        unavailable, fall back to weekdays so preprocessing can still run in
+        offline/backtest setups. Crypto trades every day, so calendar days are
+        acceptable.
+        """
+        try:
+            end = datetime.strptime(str(trade_date), "%Y-%m-%d")
+        except ValueError:
+            return []
+
+        if asset_type == "crypto":
+            return [
+                (end - timedelta(days=i)).strftime("%Y-%m-%d")
+                for i in range(count, 0, -1)
+            ]
+
+        start = end - timedelta(days=max(14, count * 4))
+        try:
+            history = load_configured_ohlcv_range(
+                ticker,
+                start_date=start.strftime("%Y-%m-%d"),
+                end_date=(end - timedelta(days=1)).strftime("%Y-%m-%d"),
+            )
+            dates = sorted({
+                pd.to_datetime(row["Date"]).strftime("%Y-%m-%d")
+                for _, row in history.iterrows()
+                if pd.to_datetime(row["Date"]).strftime("%Y-%m-%d") < str(trade_date)
+            })
+            if len(dates) >= count:
+                return dates[-count:]
+        except Exception as e:
+            logger.debug(
+                "Could not resolve previous trading dates for %s before %s: %s",
+                ticker, trade_date, e,
+            )
+
+        dates = []
+        cursor = end - timedelta(days=1)
+        while len(dates) < count:
+            if cursor.weekday() < 5:
+                dates.append(cursor.strftime("%Y-%m-%d"))
+            cursor -= timedelta(days=1)
+        return list(reversed(dates))
+
+    def _ensure_reflection_preprocess_history(
+        self,
+        company_name: str,
+        trade_date: str,
+        asset_type: str = "stock",
+    ) -> list[str]:
+        """Bootstrap prior forecast history for cold-start reflection."""
+        if not self.config.get("reflection_preprocess_enabled", True):
+            return []
+        if "reflection" not in getattr(self, "selected_analysts", ()):
+            return []
+        if getattr(self.memory_log, "_log_path", None) is None:
+            return []
+        if getattr(self, "_reflection_preprocess_active", False):
+            return []
+        if self.memory_log.has_price_forecast_for_target(company_name, str(trade_date)):
+            return []
+
+        count = int(self.config.get("reflection_preprocess_days", 5))
+        if count <= 0:
+            return []
+
+        dates = self._get_previous_trading_dates(
+            company_name,
+            str(trade_date),
+            count=count,
+            asset_type=asset_type,
+        )
+        if not dates:
+            return []
+
+        self._reflection_preprocess_active = True
+        try:
+            for prior_date in dates:
+                try:
+                    self._run_graph(
+                        company_name,
+                        prior_date,
+                        asset_type=asset_type,
+                        allow_preprocess=False,
+                    )
+                except Exception as e:
+                    logger.warning(
+                        "Reflection preprocessing failed for %s on %s: %s",
+                        company_name, prior_date, e,
+                    )
+        finally:
+            self._reflection_preprocess_active = False
+
+        return dates
 
     def _resolve_pending_entries(self, ticker: str) -> None:
         """Resolve pending log entries for ticker at the start of a new run.
@@ -315,8 +451,9 @@ class TradingAgentsGraph:
         path and the CLI call this so the resolved identity reaches the whole
         graph regardless of entry point.
         """
-        identity = resolve_instrument_identity(ticker)
-        return build_instrument_context(ticker, asset_type, identity)
+        canonical = normalize_symbol(str(ticker))
+        identity = resolve_instrument_identity(canonical)
+        return build_instrument_context(canonical, asset_type, identity)
 
     def propagate(self, company_name, trade_date, asset_type: str = "stock"):
         """Run the trading agents graph for a company on a specific date.
@@ -328,6 +465,7 @@ class TradingAgentsGraph:
         a per-ticker SqliteSaver so a crashed run can resume from the last
         successful node on a subsequent invocation with the same ticker+date.
         """
+        company_name = normalize_symbol(str(company_name))
         self.ticker = company_name
 
         # Resolve any pending memory-log entries for this ticker before the pipeline runs.
@@ -359,17 +497,39 @@ class TradingAgentsGraph:
                 self._checkpointer_ctx = None
                 self.graph = self.workflow.compile()
 
-    def _run_graph(self, company_name, trade_date, asset_type: str = "stock"):
+    def _run_graph(
+        self,
+        company_name,
+        trade_date,
+        asset_type: str = "stock",
+        allow_preprocess: bool = True,
+        hidden: bool = False,
+    ):
         """Execute the graph and write the resulting state to disk and memory log."""
+        company_name = normalize_symbol(str(company_name))
+        if allow_preprocess:
+            self._ensure_reflection_preprocess_history(
+                company_name,
+                str(trade_date),
+                asset_type=asset_type,
+            )
+
         # Initialize state — inject memory log context for PM and the
         # deterministically resolved instrument identity for all agents.
         past_context = self.memory_log.get_past_context(company_name)
+        actual_close = self._fetch_actual_close(company_name, trade_date)
+        past_prediction_context = self.memory_log.get_prediction_reflection_context(
+            company_name,
+            str(trade_date),
+            actual_close=actual_close,
+        )
         instrument_context = self.resolve_instrument_context(company_name, asset_type)
         init_agent_state = self.propagator.create_initial_state(
             company_name,
             trade_date,
             asset_type=asset_type,
             past_context=past_context,
+            past_prediction_context=past_prediction_context,
             instrument_context=instrument_context,
         )
         args = self.propagator.get_graph_args()
@@ -379,7 +539,7 @@ class TradingAgentsGraph:
             tid = thread_id(company_name, str(trade_date))
             args.setdefault("config", {}).setdefault("configurable", {})["thread_id"] = tid
 
-        if self.debug:
+        if self.debug and not hidden:
             trace = []
             for chunk in self.graph.stream(init_agent_state, **args):
                 if len(chunk["messages"]) == 0:
@@ -398,14 +558,17 @@ class TradingAgentsGraph:
         # Store current state for reflection.
         self.curr_state = final_state
 
-        # Log state to disk.
-        self._log_state(trade_date, final_state)
+        # Log state to disk for normal runs; explicitly hidden runs still write
+        # compact memory entries below for future Reflection Analysts.
+        if not hidden:
+            self._log_state(trade_date, final_state)
 
         # Store decision for deferred reflection on the next same-ticker run.
         self.memory_log.store_decision(
             ticker=company_name,
             trade_date=trade_date,
             final_trade_decision=final_state["final_trade_decision"],
+            final_state=final_state,
         )
 
         # Clear checkpoint on successful completion to avoid stale state.
@@ -425,6 +588,7 @@ class TradingAgentsGraph:
             "sentiment_report": final_state["sentiment_report"],
             "news_report": final_state["news_report"],
             "fundamentals_report": final_state["fundamentals_report"],
+            "reflection_report": final_state.get("reflection_report", ""),
             "investment_debate_state": {
                 "bull_history": final_state["investment_debate_state"]["bull_history"],
                 "bear_history": final_state["investment_debate_state"]["bear_history"],

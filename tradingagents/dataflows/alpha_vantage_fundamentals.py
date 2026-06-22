@@ -1,4 +1,26 @@
+from datetime import datetime
+
 from .alpha_vantage_common import _make_api_request
+
+
+def _historical_snapshot_warning(provider: str, curr_date: str | None) -> str | None:
+    """Return a look-ahead warning when a current snapshot would taint a backtest."""
+    if not curr_date:
+        return None
+    try:
+        analysis_date = datetime.strptime(curr_date, "%Y-%m-%d").date()
+    except ValueError:
+        return None
+    today = datetime.now().date()
+    if analysis_date >= today:
+        return None
+    return (
+        "LOOKAHEAD_BLOCKED: "
+        f"{provider} company overview data is a current snapshot as of {today}, "
+        f"so it was not used for historical analysis date {curr_date}. "
+        "Use date-filtered balance sheet, cash flow, and income statement data "
+        "for point-in-time fundamental analysis."
+    )
 
 
 def _filter_reports_by_date(result, curr_date: str):
@@ -24,11 +46,14 @@ def get_fundamentals(ticker: str, curr_date: str = None) -> str:
 
     Args:
         ticker (str): Ticker symbol of the company
-        curr_date (str): Current date you are trading at, yyyy-mm-dd (not used for Alpha Vantage)
+        curr_date (str): Current date you are trading at, yyyy-mm-dd
 
     Returns:
         str: Company overview data including financial ratios and key metrics
     """
+    if warning := _historical_snapshot_warning("Alpha Vantage", curr_date):
+        return warning
+
     params = {
         "symbol": ticker,
     }

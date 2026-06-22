@@ -22,7 +22,8 @@ def test_every_select_llm_provider_choice_has_an_entry():
         "qwen", "qwen-cn",
         "glm", "glm-cn",
         "minimax", "minimax-cn",
-        "openrouter", "azure", "ollama",
+        "openrouter", "mistral", "kimi", "groq", "nvidia",
+        "azure", "bedrock", "ollama", "openai_compatible",
     }
     assert expected.issubset(PROVIDER_API_KEY_ENV.keys())
 
@@ -43,6 +44,11 @@ def test_every_select_llm_provider_choice_has_an_entry():
         ("minimax",    "MINIMAX_API_KEY"),
         ("minimax-cn", "MINIMAX_CN_API_KEY"),
         ("openrouter", "OPENROUTER_API_KEY"),
+        ("mistral",    "MISTRAL_API_KEY"),
+        ("kimi",       "MOONSHOT_API_KEY"),
+        ("groq",       "GROQ_API_KEY"),
+        ("nvidia",     "NVIDIA_API_KEY"),
+        ("openai_compatible", "OPENAI_COMPATIBLE_API_KEY"),
     ],
 )
 def test_known_providers_resolve(provider, env_var):

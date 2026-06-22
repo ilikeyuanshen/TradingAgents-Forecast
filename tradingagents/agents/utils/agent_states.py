@@ -59,6 +59,7 @@ class AgentState(MessagesState):
         str, "Report from the News Researcher of current world affairs"
     ]
     fundamentals_report: Annotated[str, "Report from the Fundamentals Researcher"]
+    reflection_report: Annotated[str, "Error report from the Reflection Analyst"]
 
     # researcher team discussion step
     investment_debate_state: Annotated[
@@ -74,3 +75,4 @@ class AgentState(MessagesState):
     ]
     final_trade_decision: Annotated[str, "Final decision made by the Risk Analysts"]
     past_context: Annotated[str, "Memory log context injected at run start (same-ticker decisions + cross-ticker lessons)"]
+    past_prediction_context: Annotated[str, "Prior price forecast audit context for the Reflection Analyst"]

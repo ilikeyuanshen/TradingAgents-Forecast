@@ -15,9 +15,11 @@ def get_verified_market_snapshot(
 ) -> str:
     """Deterministic verification snapshot for exact market-data claims.
 
-    Returns the latest OHLCV row on or before curr_date, common technical
-    indicators, and recent closes. Call this before making exact claims about
-    price levels, Bollinger bands, RSI, MACD, moving averages, support /
-    resistance, or historical comparisons, and treat it as the source of truth.
+    Uses the configured market-data vendor chain, including AKShare for China
+    A-share symbols when configured. Returns the latest OHLCV row on or before
+    curr_date, common technical indicators, and recent closes. Call this before
+    making exact claims about price levels, Bollinger bands, RSI, MACD, moving
+    averages, support / resistance, or historical comparisons, and treat it as
+    the source of truth.
     """
     return build_verified_market_snapshot(symbol, curr_date, look_back_days)
